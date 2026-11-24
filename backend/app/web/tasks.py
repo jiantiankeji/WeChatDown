@@ -1,0 +1,406 @@
+# -*- coding: utf-8 -*-
+"""Web 后台任务：参数映射、日志队列与任务生命周期。"""
+
+from __future__ import annotations
+
+import csv
+import logging
+import queue
+import threading
+import time
+import uuid
+from typing import Any
+
+from pathlib import Path
+
+from .. import cli, config, monitor
+from ..client import WeChatClient
+from ..credentials import load_manual, scan_credentials
+from ..utils import clean_filename
+
+TASKS: dict[str, dict] = {}
+TASKS_LOCK = threading.Lock()
+CREDS_CACHE: dict[str, object] = {"value": None, "at": 0.0}
+
+
+class QueueLogHandler(logging.Handler):
+    def __init__(self, sink: queue.Queue) -> None:
+        super().__init__()
+        self.sink = sink
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.sink.put({
+                "type": "log",
+                "level": record.levelname,
+                "message": record.getMessage(),
+                "time": time.strftime("%H:%M:%S", time.localtime(record.created)),
+            })
+        except Exception:
+            pass
+
+
+def masked(value: str, keep: int = 3) -> str:
+    if not value:
+        return ""
+    if len(value) <= keep * 2:
+        return "*" * len(value)
+    return value[:keep] + "*" * 6 + value[-keep:]
+
+
+def read_credentials(force: bool = False) -> dict:
+    now = time.time()
+    cached = CREDS_CACHE.get("value")
+    if cached is not None and not force and now - float(CREDS_CACHE["at"]) < 30:
+        return cached  # type: ignore[return-value]
+
+    manual = load_manual()
+    if manual is not None:
+        payload: dict[str, Any] = {
+            "found": True,
+            "manual": True,
+            "uin": masked(manual.uin),
+            "key": masked(manual.key),
+            "pass_ticket": masked(manual.pass_ticket),
+            "source": manual.source,
+        }
+        CREDS_CACHE.update(value=payload, at=now)
+        return payload
+
+    try:
+        cred = scan_credentials()
+    except Exception as exc:  # 扫描失败不应影响页面
+        payload = {"found": False, "error": str(exc)}
+    else:
+        if cred and cred.complete():
+            payload = {
+                "found": True,
+                "manual": False,
+                "uin": masked(cred.uin),
+                "key": masked(cred.key),
+                "pass_ticket": masked(cred.pass_ticket),
+                "source": cred.source,
+            }
+        else:
+            payload = {"found": False, "manual": False}
+    CREDS_CACHE.update(value=payload, at=now)
+    return payload
+
+
+def classify_links(raw: str) -> list[dict]:
+    links = cli.parse_links([raw])
+    result = []
+    for url in links:
+        kind = cli.classify_link(url)
+        result.append({
+            "url": url,
+            "kind": kind,
+            "label": {
+                "article": "单篇文章",
+                "profile": "公众号批量",
+                "unknown": "无法识别",
+            }.get(kind, "无法识别"),
+            "biz": cli.extract_biz(url) or "",
+        })
+    return result
+
+
+def build_argv(payload: dict) -> list[str]:
+    links = str(payload.get("links") or "").strip()
+    biz = str(payload.get("biz") or "").strip()
+    if not links and not biz:
+        raise ValueError("请先粘贴至少一个链接，或指定公众号 __biz")
+    out = str(payload.get("out") or "downloads").strip() or "downloads"
+    formats = payload.get("formats") or ["md"]
+    allowed = {"md", "html", "txt", "pdf"}
+    formats = [fmt for fmt in formats if fmt in allowed]
+    if not formats:
+        formats = ["md"]
+
+    try:
+        delay = float(payload.get("delay", 3))
+    except (TypeError, ValueError):
+        delay = 3.0
+    delay = max(0.0, min(delay, 300.0))
+
+    argv: list[str] = []
+    if links:
+        argv += ["--url", links]
+    argv += ["--out", out, "--format", ",".join(formats), "--delay", str(delay)]
+    if biz:
+        argv += ["--biz", biz]
+
+    if not payload.get("images", True):
+        argv.append("--no-images")
+    if payload.get("single"):
+        argv.append("--single")
+    if payload.get("resume"):
+        argv.append("--resume")
+    if payload.get("original_only"):
+        argv.append("--original-only")
+    if payload.get("dry_run"):
+        argv.append("--dry-run")
+    if payload.get("media"):
+        argv.append("--media")
+    if payload.get("date_prefix") is False:
+        argv.append("--no-date-prefix")
+    if payload.get("layout") == "classic":
+        argv.append("--layout")
+        argv.append("classic")
+    if payload.get("index") is False:
+        argv.append("--no-index")
+    if payload.get("sync_db"):
+        argv.append("--sync-db")
+    if payload.get("keywords"):
+        argv += ["--keywords", str(payload["keywords"])]
+    if payload.get("proxy"):
+        argv += ["--proxy", str(payload["proxy"])]
+    if payload.get("retries") not in (None, ""):
+        try:
+            argv += ["--retries", str(max(0, int(payload["retries"])))]
+        except (TypeError, ValueError):
+            pass
+    if payload.get("min_read") not in (None, ""):
+        try:
+            argv += ["--min-read", str(max(0, int(payload["min_read"])))]
+        except (TypeError, ValueError):
+            pass
+    if payload.get("since"):
+        argv += ["--since", str(payload["since"])]
+    if payload.get("until"):
+        argv += ["--until", str(payload["until"])]
+    for key, flag in (("start_page", "--start-page"), ("end_page", "--end-page")):
+        value = payload.get(key)
+        if value not in (None, "", 0):
+            try:
+                argv += [flag, str(max(1, int(value)))]
+            except (TypeError, ValueError):
+                pass
+    return argv
+
+
+def preview_articles(biz: str, offset: int = 0) -> dict:
+    """拉取公众号历史文章列表，供前端预览勾选。"""
+    verified = False
+    cred = load_manual()
+    if cred is None:
+
+        def _verify(candidate: config.Credentials) -> bool:
+            return WeChatClient(candidate, timeout=20).verify(biz)
+
+        cred = scan_credentials(verifier=_verify, attempts=2, delay=1.0, max_verify=6)
+        verified = cred is not None
+    if not cred or not cred.complete():
+        raise RuntimeError(
+            "未找到可用的微信凭据：扫描到的候选 key 均未通过验证。"
+            "请先在微信中打开任意公众号文章，再点“刷新凭据”。"
+        )
+    client = WeChatClient(cred, timeout=20)
+    if not verified and not client.verify(biz):
+        raise RuntimeError(
+            "凭据验证失败：key 可能已过期。请在微信中重新打开公众号文章，再点“刷新凭据”。"
+        )
+    try:
+        articles, next_offset, can_continue = client.fetch_page(
+            biz, max(0, int(offset or 0))
+        )
+    except RuntimeError as exc:
+        raise RuntimeError(f"拉取历史文章失败：{exc}") from exc
+    return {
+        "articles": [
+            {
+                "title": article.title,
+                "url": article.url,
+                "publish_time": article.publish_time,
+                "digest": article.digest,
+                "is_original": article.is_original,
+                "msg_id": article.msg_id,
+            }
+            for article in articles
+        ],
+        "next_offset": next_offset,
+        "can_continue": bool(can_continue),
+    }
+
+
+EXPORT_FIELDS = ("nickname", "title", "url", "publish_time", "digest", "is_original")
+
+
+def export_selected(rows: list, name: str, out_dir: Path) -> dict:
+    """把勾选的文章清单写成 CSV，返回落盘路径。"""
+    cleaned = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if not url:
+            continue
+        cleaned.append({
+            "nickname": str(row.get("nickname") or ""),
+            "title": str(row.get("title") or ""),
+            "url": url,
+            "publish_time": str(row.get("publish_time") or ""),
+            "digest": str(row.get("digest") or ""),
+            "is_original": "True" if row.get("is_original") else "False",
+        })
+    if not cleaned:
+        raise ValueError("没有可导出的文章：请先勾选文章")
+    folder = Path(out_dir) / "exports"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    safe = clean_filename(f"{name}-{stamp}", fallback=f"选中文章-{stamp}")
+    path = folder / f"{safe}.csv"
+    with path.open("w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(EXPORT_FIELDS))
+        writer.writeheader()
+        writer.writerows(cleaned)
+    return {"path": str(path), "count": len(cleaned)}
+
+
+def start_task(payload: dict) -> str:
+    argv = build_argv(payload)
+    task_id = uuid.uuid4().hex[:12]
+    sink: queue.Queue = queue.Queue()
+    task = {
+        "id": task_id,
+        "queue": sink,
+        "status": "running",
+        "code": None,
+        "started": time.time(),
+        "finished": None,
+        "argv": argv,
+        "out": str(payload.get("out") or "downloads"),
+    }
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+
+    def worker() -> None:
+        handler = QueueLogHandler(sink)
+        handler.setFormatter(
+            logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%H:%M:%S")
+        )
+        config.LOG.addHandler(handler)
+        config.LOG.setLevel(logging.INFO)
+        status = "failed"
+        code: object = -1
+        try:
+            code = cli.main(argv)
+            if config.STOP_EVENT.is_set():
+                status = "stopped"
+            elif code == 0:
+                status = "done"
+            else:
+                status = "failed"
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 2
+            status = "stopped" if config.STOP_EVENT.is_set() else "failed"
+            message = exc.code if isinstance(exc.code, str) else "任务已终止"
+            sink.put({
+                "type": "log",
+                "level": "ERROR",
+                "message": str(message),
+                "time": time.strftime("%H:%M:%S"),
+            })
+        except Exception as exc:  # 兜底，避免线程静默死亡
+            sink.put({
+                "type": "log",
+                "level": "ERROR",
+                "message": f"任务异常：{exc}",
+                "time": time.strftime("%H:%M:%S"),
+            })
+        finally:
+            try:
+                config.LOG.removeHandler(handler)
+            except Exception:
+                pass
+            task.update(status=status, code=code, finished=time.time())
+            sink.put({
+                "type": "status",
+                "status": status,
+                "code": code,
+                "stats": dict(config.LAST_STATS),
+                "elapsed": round(float(task["finished"]) - float(task["started"]), 1),
+            })
+
+    thread = threading.Thread(target=worker, name=f"download-{task_id}", daemon=True)
+    task["thread"] = thread
+    thread.start()
+    return task_id
+
+
+def start_monitor_task(payload: dict) -> str:
+    """启动一次快捷列表更新监测，日志通过 SSE 推送。"""
+    task_id = uuid.uuid4().hex[:12]
+    sink: queue.Queue = queue.Queue()
+    root = str(payload.get("root") or monitor.DEFAULT_ROOT)
+    task = {
+        "id": task_id,
+        "queue": sink,
+        "status": "running",
+        "code": None,
+        "started": time.time(),
+        "finished": None,
+        "kind": "monitor",
+        "root": root,
+    }
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+
+    def worker() -> None:
+        handler = QueueLogHandler(sink)
+        handler.setFormatter(
+            logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%H:%M:%S")
+        )
+        config.LOG.addHandler(handler)
+        config.LOG.setLevel(logging.INFO)
+        status = "failed"
+        new_count = 0
+        try:
+            result = monitor.monitor_once(
+                Path(root),
+                apply=not payload.get("dry_run", False),
+                pages=int(payload.get("pages") or 1),
+                max_articles=int(payload.get("max_articles") or 20),
+                delay=float(payload.get("delay") or 2),
+            )
+            new_count = int(result.get("new") or 0)
+            status = "done"
+            sink.put({
+                "type": "monitor_result",
+                "new": new_count,
+                "shortcuts": result.get("shortcuts", 0),
+                "time": time.strftime("%H:%M:%S"),
+            })
+        except SystemExit as exc:
+            message = exc.code if isinstance(exc.code, str) else "监测已终止"
+            sink.put({
+                "type": "log",
+                "level": "ERROR",
+                "message": str(message),
+                "time": time.strftime("%H:%M:%S"),
+            })
+        except Exception as exc:
+            sink.put({
+                "type": "log",
+                "level": "ERROR",
+                "message": f"监测失败：{exc}",
+                "time": time.strftime("%H:%M:%S"),
+            })
+        finally:
+            try:
+                config.LOG.removeHandler(handler)
+            except Exception:
+                pass
+            task.update(status=status, code=0 if status == "done" else 1, finished=time.time())
+            sink.put({
+                "type": "status",
+                "status": status,
+                "code": task["code"],
+                "stats": {"ok": new_count, "skipped": 0, "failed": 0, "planned": 0},
+                "elapsed": round(float(task["finished"]) - float(task["started"]), 1),
+            })
+
+    thread = threading.Thread(target=worker, name=f"monitor-{task_id}", daemon=True)
+    task["thread"] = thread
+    thread.start()
+    return task_id

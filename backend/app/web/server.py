@@ -1,0 +1,410 @@
+# -*- coding: utf-8 -*-
+"""本地 Web 服务：托管前端构建产物并提供下载 API（标准库实现）。"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import queue
+import subprocess
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from .. import config
+from ..client import WeChatClient
+from ..credentials import clear_manual, parse_credentials_from_text, save_manual
+from ..parser import extract_article_meta
+from ..shortcuts import ShortcutStore
+from .tasks import (
+    TASKS,
+    classify_links,
+    export_selected,
+    preview_articles,
+    read_credentials,
+    start_monitor_task,
+    start_task,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+FRONTEND_DIST = Path(os.environ.get("WECHAT_DL_DIST", PROJECT_ROOT / "frontend" / "dist")).resolve()
+DOWNLOADS = PROJECT_ROOT / "downloads"
+SHORTCUTS = ShortcutStore(PROJECT_ROOT / "data" / "shortcuts.json")
+
+
+def resolve_shortcut(url: str) -> tuple[str, str, str]:
+    """解析链接，返回 (name, biz, final_url)；失败时回退为原链接。"""
+    try:
+        client = WeChatClient(config.Credentials(), timeout=20, retries=1)
+        final_url, biz = client.resolve_link(url)
+        _, soup = client.fetch_article(final_url)
+        meta = extract_article_meta(soup)
+        name = meta.get("nickname") or meta.get("title") or url
+        return name, biz, final_url
+    except Exception:
+        return url, "", url
+
+
+def open_folder(path_text: str) -> bool:
+    path = Path(path_text or "downloads").expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    path = path.resolve()
+    if not path.exists():
+        return False
+    try:
+        if os.name == "nt":
+            os.startfile(path)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+        return True
+    except Exception:
+        return False
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "WeChatDL/1.0"
+
+    # -- 工具 ---------------------------------------------------------------
+
+    def log_message(self, fmt: str, *args) -> None:
+        pass
+
+    def _send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def _send_file(self, path: Path) -> None:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            self._send_json({"error": "file not found"}, 404)
+            return
+        mime, _ = mimetypes.guess_type(str(path))
+        self.send_response(200)
+        self.send_header("Content-Type", mime or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "Cache-Control", "no-cache" if path.suffix == ".html" else "max-age=3600"
+        )
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _resolve_static(self, route: str) -> Path | None:
+        if route in ("/", ""):
+            return FRONTEND_DIST / "index.html"
+        target = (FRONTEND_DIST / route.lstrip("/")).resolve()
+        if not str(target).startswith(str(FRONTEND_DIST)):
+            return None
+        if not target.exists():
+            return FRONTEND_DIST / "index.html"
+        return target
+
+    # -- HEAD ---------------------------------------------------------------
+
+    def do_HEAD(self) -> None:
+        route = unquote(urlparse(self.path).path)
+        target = self._resolve_static(route)
+        if target is None:
+            self.send_response(403)
+            self.end_headers()
+            return
+        if not target.exists():
+            self.send_response(404)
+            self.end_headers()
+            return
+        mime, _ = mimetypes.guess_type(str(target))
+        self.send_response(200)
+        self.send_header("Content-Type", mime or "application/octet-stream")
+        self.send_header("Content-Length", str(target.stat().st_size))
+        self.end_headers()
+
+    # -- GET ----------------------------------------------------------------
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        route = unquote(parsed.path)
+
+        if route == "/api/health":
+            self._send_json({"ok": True})
+            return
+        if route == "/api/credentials":
+            self._send_json(read_credentials(force="refresh=1" in parsed.query))
+            return
+        if route == "/api/shortcuts":
+            self._send_json({"items": SHORTCUTS.list()})
+            return
+        if route.startswith("/api/status/"):
+            task = TASKS.get(route.rsplit("/", 1)[-1])
+            if not task:
+                self._send_json({"error": "task not found"}, 404)
+                return
+            self._send_json({
+                "status": task["status"],
+                "code": task["code"],
+                "stats": dict(config.LAST_STATS),
+            })
+            return
+        if route.startswith("/api/stream/"):
+            self._stream(route.rsplit("/", 1)[-1])
+            return
+
+        target = self._resolve_static(route)
+        if target is None:
+            self._send_json({"error": "forbidden"}, 403)
+            return
+        if not target.exists():
+            self._send_missing_frontend()
+            return
+        self._send_file(target)
+
+    def _send_missing_frontend(self) -> None:
+        body = """<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">
+<title>前端未构建</title>
+<body style="font-family:system-ui;max-width:680px;margin:12vh auto;line-height:1.8;color:#222">
+<h1>前端尚未构建</h1>
+<p>请在 <code>frontend/</code> 目录执行：</p>
+<pre style="background:#f3f3f0;padding:12px;border-radius:8px">npm install
+npm run build</pre>
+<p>然后刷新本页。开发模式可运行 <code>npm run dev</code>。</p>
+</body></html>"""
+        data = body.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _stream(self, task_id: str) -> None:
+        task = TASKS.get(task_id)
+        if not task:
+            self._send_json({"error": "task not found"}, 404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        sink = task["queue"]
+
+        def emit(item: dict) -> bool:
+            try:
+                self.wfile.write(
+                    f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode("utf-8")
+                )
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return False
+
+        if not emit({"type": "snapshot", "status": task["status"], "code": task["code"]}):
+            return
+        while True:
+            try:
+                item = sink.get(timeout=15)
+            except queue.Empty:
+                if not emit({"type": "ping", "time": time.strftime("%H:%M:%S")}):
+                    return
+                continue
+            if not emit(item):
+                return
+            if item.get("type") == "status":
+                return
+
+    # -- POST ---------------------------------------------------------------
+
+    def do_POST(self) -> None:
+        route = urlparse(self.path).path
+
+        if route == "/api/credentials":
+            payload = self._read_json()
+            text = str(payload.get("url") or "").strip()
+            uin = str(payload.get("uin") or "").strip()
+            key = str(payload.get("key") or "").strip()
+            ticket = str(payload.get("pass_ticket") or "").strip()
+            cred = parse_credentials_from_text(text) if text else None
+            if cred is None and uin and key:
+                cred = config.Credentials(
+                    uin=uin, key=key, pass_ticket=ticket, source="手动凭据"
+                )
+            if cred is None or not cred.complete():
+                self._send_json(
+                    {
+                        "error": "未能解析出 uin 与 key：请粘贴带 uin/key 参数的微信文章链接，"
+                        "或直接填写 uin 与 key。"
+                    },
+                    400,
+                )
+                return
+            try:
+                save_manual(cred)
+            except (OSError, ValueError) as exc:
+                self._send_json({"error": f"保存失败：{exc}"}, 500)
+                return
+            self._send_json(read_credentials(force=True))
+            return
+
+        if route == "/api/classify":
+            payload = self._read_json()
+            self._send_json({"links": classify_links(str(payload.get("links") or ""))})
+            return
+
+        if route == "/api/preview":
+            payload = self._read_json()
+            biz = str(payload.get("biz") or "").strip()
+            if not biz:
+                self._send_json({"error": "缺少 __biz"}, 400)
+                return
+            try:
+                offset = max(0, int(payload.get("offset") or 0))
+            except (TypeError, ValueError):
+                offset = 0
+            try:
+                data = preview_articles(biz, offset)
+            except RuntimeError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self._send_json({"error": f"预览失败：{exc}"}, 500)
+                return
+            self._send_json(data)
+            return
+
+        if route == "/api/export-selected":
+            payload = self._read_json()
+            rows = payload.get("articles")
+            if not isinstance(rows, list) or not rows:
+                self._send_json({"error": "请先勾选文章"}, 400)
+                return
+            try:
+                result = export_selected(
+                    rows, str(payload.get("name") or "选中文章"), DOWNLOADS
+                )
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self._send_json({"error": f"导出失败：{exc}"}, 500)
+                return
+            self._send_json(result)
+            return
+
+        if route == "/api/shortcuts":
+            payload = self._read_json()
+            url = str(payload.get("url") or "").strip()
+            if not url:
+                self._send_json({"error": "缺少链接"}, 400)
+                return
+            name = str(payload.get("name") or "").strip()
+            biz = str(payload.get("biz") or "").strip()
+            if not name or not biz:
+                resolved_name, resolved_biz, final_url = resolve_shortcut(url)
+                name = name or resolved_name
+                biz = biz or resolved_biz
+                url = final_url or url
+            try:
+                item = SHORTCUTS.add(name=name, url=url, biz=biz)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({"item": item})
+            return
+
+        if route == "/api/download":
+            payload = self._read_json()
+            try:
+                task_id = start_task(payload)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self._send_json({"error": f"无法启动任务：{exc}"}, 500)
+                return
+            self._send_json({"task_id": task_id})
+            return
+
+        if route == "/api/monitor":
+            payload = self._read_json()
+            try:
+                task_id = start_monitor_task(payload)
+            except Exception as exc:
+                self._send_json({"error": f"无法启动监测：{exc}"}, 500)
+                return
+            self._send_json({"task_id": task_id})
+            return
+
+        if route.startswith("/api/stop/"):
+            task_id = route.rsplit("/", 1)[-1]
+            task = TASKS.get(task_id)
+            if not task:
+                self._send_json({"error": "task not found"}, 404)
+                return
+            config.STOP_EVENT.set()
+            self._send_json({"ok": True, "status": "stopping"})
+            return
+
+        if route == "/api/open-folder":
+            payload = self._read_json()
+            ok = open_folder(str(payload.get("path") or "downloads"))
+            self._send_json({"ok": ok}, 200 if ok else 404)
+            return
+
+        self._send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self) -> None:
+        route = urlparse(self.path).path
+        if route == "/api/credentials":
+            clear_manual()
+            self._send_json(read_credentials(force=True))
+            return
+        if route.startswith("/api/shortcuts/"):
+            shortcut_id = route.rsplit("/", 1)[-1]
+            ok = SHORTCUTS.remove(shortcut_id)
+            self._send_json({"ok": ok}, 200 if ok else 404)
+            return
+        self._send_json({"error": "not found"}, 404)
+
+
+def main() -> int:
+    port = int(os.environ.get("PORT", "8765"))
+    host = os.environ.get("HOST", "127.0.0.1")
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer((host, port), Handler)
+    print(f"微信公众号下载器已启动：http://{host}:{port}")
+    print(f"前端目录：{FRONTEND_DIST}")
+    print("按 Ctrl+C 停止服务。")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n服务已停止。")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
