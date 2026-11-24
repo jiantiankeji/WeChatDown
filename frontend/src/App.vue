@@ -103,10 +103,14 @@ onMounted(() => {
       </div>
 
       <div class="header-actions">
-        <el-tag :type="creds.found ? 'success' : 'warning'" effect="light" round>
+        <el-tag
+          :type="creds.found ? (creds.verified ? 'success' : 'warning') : 'danger'"
+          effect="light"
+          round
+        >
           <template v-if="creds.loading">检测凭据中…</template>
           <template v-else-if="creds.found">
-            {{ creds.manual ? '手动凭据' : '凭据已就绪' }} · {{ creds.uin }}
+            {{ creds.manual ? '手动凭据' : '凭据候选' }}{{ creds.verified ? '（已验证）' : '（未验证）' }} · {{ creds.uin }}
           </template>
           <template v-else>未检测到凭据</template>
         </el-tag>

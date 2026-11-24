@@ -19,6 +19,7 @@ from ..client import WeChatClient
 from ..credentials import clear_manual, parse_credentials_from_text, save_manual
 from ..parser import extract_article_meta
 from ..shortcuts import ShortcutStore
+from ..utils import setup_logging
 from .tasks import (
     TASKS,
     classify_links,
@@ -393,6 +394,7 @@ def main() -> int:
     port = int(os.environ.get("PORT", "8765"))
     host = os.environ.get("HOST", "127.0.0.1")
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    setup_logging(False, DOWNLOADS / "wechat_dl.log")
     server = ThreadingHTTPServer((host, port), Handler)
     print(f"微信公众号下载器已启动：http://{host}:{port}")
     print(f"前端目录：{FRONTEND_DIST}")

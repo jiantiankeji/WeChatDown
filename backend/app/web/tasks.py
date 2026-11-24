@@ -59,6 +59,7 @@ def read_credentials(force: bool = False) -> dict:
         payload: dict[str, Any] = {
             "found": True,
             "manual": True,
+            "verified": False,
             "uin": masked(manual.uin),
             "key": masked(manual.key),
             "pass_ticket": masked(manual.pass_ticket),
@@ -76,6 +77,7 @@ def read_credentials(force: bool = False) -> dict:
             payload = {
                 "found": True,
                 "manual": False,
+                "verified": False,
                 "uin": masked(cred.uin),
                 "key": masked(cred.key),
                 "pass_ticket": masked(cred.pass_ticket),

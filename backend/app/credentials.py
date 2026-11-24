@@ -167,7 +167,7 @@ def scan_credentials(
 
         if verifier is None:
             _mtime, path, cred = candidates[0]
-            LOG.info("从 %s 提取到凭据（%s）", path, cred.redacted())
+            LOG.info("扫描到候选凭据（未验证，来源 %s）：%s", path, cred.redacted())
             return cred
 
         for _mtime, path, cred in candidates[: max(1, int(max_verify))]:
