@@ -176,7 +176,7 @@ def export_rag(root: Path, out_dir: Path, batch_size: int = 50, limit: int | Non
             folder.mkdir(parents=True, exist_ok=True)
             for item in chunk:
                 filename = f"{item['date']}_{safe_name(item['title'])}.md"
-                head = f"# {item['title']}\n\n> 来源：晋城职业技术学院公众号｜发布日期：{item['date']}\n\n"
+                head = f"# {item['title']}\n\n> 来源：{mysql_sync.SOURCE_NAME}｜发布日期：{item['date']}\n\n"
                 (folder / filename).write_text(head + item["body"] + "\n", "utf-8")
                 index_rows.append([batch_no, folder.name, category, filename, item["images"]])
             batch_counts[folder.name] = len(chunk)

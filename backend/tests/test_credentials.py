@@ -42,7 +42,7 @@ def temp_root() -> Iterator[Path]:
         shutil.rmtree(path, ignore_errors=True)
 
 
-def profile_url(uin: str, key: str, ticket: str = "", biz: str = "MzIyNTY1MDgyNQ==") -> str:
+def profile_url(uin: str, key: str, ticket: str = "", biz: str = "test-biz") -> str:
     url = (
         "https://mp.weixin.qq.com/mp/profile_ext?action=home"
         f"&__biz={biz}&scene=124&uin={uin}&key={key}"

@@ -10,26 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-DEFAULT_SHORTCUTS = [
-    {
-        "name": "晋城职业技术学院",
-        "url": "https://mp.weixin.qq.com/s/XNY3NNe2KXKZsCOumurKZQ",
-        "biz": "MzIyNTY1MDgyNQ==",
-        "kind": "article",
-    },
-    {
-        "name": "晋城职业技术学院招生就业处",
-        "url": "https://mp.weixin.qq.com/s/qGYb_lJda225jVBz29KgCw",
-        "biz": "MzAxMDU3MTczOQ==",
-        "kind": "article",
-    },
-    {
-        "name": "职院新青年",
-        "url": "https://mp.weixin.qq.com/s/pcLCcdMk3yMXI-Pywvy83g",
-        "biz": "MzUzOTc1NjM0OQ==",
-        "kind": "article",
-    },
-]
+DEFAULT_SHORTCUTS: list[dict[str, Any]] = []
 
 
 class ShortcutStore:

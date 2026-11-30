@@ -2,7 +2,7 @@
 """监测快捷列表公众号更新：新文章自动下载并同步数据库。
 
 用法：
-    python -m backend.app.monitor --root "C:/.../晋城职业技术学院知识库" --dry-run
+    python -m backend.app.monitor --root "C:/path/to/公众号知识库" --dry-run
     python -m backend.app.monitor --root "..."              # 执行一次
     python -m backend.app.monitor --root "..." --loop 1800  # 每 30 分钟一次
 """
@@ -13,6 +13,7 @@ from . import paths
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,9 @@ from .downloader import CSVWriter, Downloader, StateStore
 from .indexer import rebuild_index
 from .utils import setup_logging
 
-DEFAULT_ROOT = Path.home() / "Desktop" / "晋城职业技术学院知识库"
+DEFAULT_ROOT = Path(
+    os.environ.get("WECHAT_KNOWLEDGE_ROOT") or (Path.home() / "Desktop" / "公众号知识库")
+)
 
 
 def load_shortcuts() -> list[dict[str, Any]]:

@@ -25,7 +25,8 @@ except ImportError:  # pragma: no cover
 ENTITY_RE = re.compile(r"(?i)&?(quot|amp|lt|gt|nbsp|#\d+);?")
 CLEAN_RE = re.compile(r"[^\w\u4e00-\u9fff]+")
 NOTICE_RE = re.compile(r"公告|公示|招标|采购|中标|成交|结果|通知|招聘|启事|询价")
-SITE_BASE = "https://2021.sxjczy.cn"
+SITE_BASE = os.environ.get("WECHAT_SITE_BASE", "")
+SOURCE_NAME = os.environ.get("WECHAT_ARCHIVE_SOURCE", "微信公众号")
 
 
 def normalize_title(text: str) -> str:
@@ -323,7 +324,7 @@ def prepare_records(root: Path, online_titles: set[str], limit: Optional[int] = 
             "cover": pick_cover(inner) or None,
             "views": 0,
             "category": category_for(title),
-            "source": "晋城职业技术学院",
+            "source": SOURCE_NAME,
             "content": build_content(title, date_text, inner),
             "is_top": 0,
             "is_featured": 0,

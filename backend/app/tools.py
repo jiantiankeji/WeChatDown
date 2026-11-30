@@ -16,7 +16,7 @@ from . import maintenance, monitor
 from .integrations import mysql_sync
 from .organizer import Organizer, repair_orphans
 
-DEFAULT_KNOWLEDGE = Path.home() / "Desktop" / "晋城职业技术学院知识库"
+DEFAULT_KNOWLEDGE = monitor.DEFAULT_ROOT
 
 
 def cmd_organize(args: argparse.Namespace) -> int:

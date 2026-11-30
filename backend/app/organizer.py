@@ -18,7 +18,7 @@
     <root>/_orphan/...              # 无法匹配的媒体
 
 用法：
-    python -m backend.app.tools organize --root "C:/Users/Administrator/Desktop/晋城职业技术学院"
+    python -m backend.app.tools organize --root "C:/path/to/公众号知识库"
     python -m backend.app.tools organize --root "..." --apply
 """
 
