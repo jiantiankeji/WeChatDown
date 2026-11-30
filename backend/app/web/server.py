@@ -17,6 +17,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 from .. import config, paths
 from ..client import WeChatClient
 from ..credentials import clear_manual, parse_credentials_from_text, save_manual
+from ..integrations import mysql_sync
+from ..integrations.settings import (
+    get_integration_settings,
+    resolve_test_values,
+    save_integration_settings,
+)
 from ..parser import extract_article_meta
 from ..shortcuts import ShortcutStore
 from ..utils import setup_logging
@@ -199,6 +205,9 @@ class Handler(BaseHTTPRequestHandler):
                 "customized": str(current) != str(default),
             })
             return
+        if route == "/api/integrations":
+            self._send_json(get_integration_settings())
+            return
         if route.startswith("/api/status/"):
             task = TASKS.get(route.rsplit("/", 1)[-1])
             if not task:
@@ -301,6 +310,47 @@ npm run build</pre>
                 self._send_json({"error": str(exc)}, 400)
                 return
             self._send_json({"ok": True, "download_dir": str(target)})
+            return
+
+        if route == "/api/integrations":
+            payload = self._read_json()
+            try:
+                settings = save_integration_settings(payload)
+            except (OSError, ValueError) as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True, **settings})
+            return
+
+        if route == "/api/integrations/test":
+            payload = self._read_json()
+            kind = str(payload.get("kind") or "")
+            candidate = payload.get("config") or {}
+            values: dict[str, str] = {}
+            try:
+                values = resolve_test_values(kind, candidate)
+                if kind == "database":
+                    database = {
+                        **values,
+                        "port": str(values.get("port") or "3306"),
+                    }
+                    mysql_sync.test_database_connection(database)
+                    message = "数据库连接成功"
+                elif kind == "oss":
+                    mysql_sync.test_oss_connection(values)
+                    message = "OSS 连接成功"
+                else:
+                    self._send_json({"error": "不支持的配置类型"}, 400)
+                    return
+            except Exception as exc:  # noqa: BLE001
+                message_text = str(exc)
+                for secret_field in ("password", "access_key_id", "access_key_secret"):
+                    secret = str(values.get(secret_field, ""))
+                    if secret:
+                        message_text = message_text.replace(secret, "[已隐藏]")
+                self._send_json({"error": f"连接测试失败：{message_text}"}, 400)
+                return
+            self._send_json({"ok": True, "message": message})
             return
 
         if route == "/api/credentials":

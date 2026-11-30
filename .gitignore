@@ -1,38 +1,32 @@
-# Python
-__pycache__/
+# Python bytecode and virtual environments
+**/__pycache__/
 *.py[cod]
-.venv/
-venv/
+**/.venv/
+**/.venv-build/
+**/venv/
 
-# 前端
+# Local secrets and runtime data
+backend/data/
+backend/downloads/
+data/
+downloads/
+*.log
+
+# Frontend dependencies and generated assets
 frontend/node_modules/
 frontend/dist/
 npm-debug.log*
 
-# 构建产物
-dist-release/
+# Build outputs
 build/
 dist/
+dist-release*/
 
-# 本地配置（含密钥，勿提交）
-backend/data/
-backend/.venv-build/
-data/
-
-# 运行产物
-downloads/
-*.log
-
-# IDE
+# IDE and reverse-engineering workspace files
 .idea/
 .vscode/
-
-# 本地数据库凭据
-data/db.env
-
-# 工作区残留文件
 .reasonix
 .rea/
 
-#源文件
+# Original reference executable
 微信公众号批量下载工具4.7.exe

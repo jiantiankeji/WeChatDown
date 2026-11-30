@@ -1,7 +1,8 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { Key, Moon, Refresh, Sunny } from '@element-plus/icons-vue'
+import { Key, Moon, Refresh, Setting, Sunny } from '@element-plus/icons-vue'
 import CredentialDialog from './components/CredentialDialog.vue'
+import IntegrationSettingsDialog from './components/IntegrationSettingsDialog.vue'
 import LogPanel from './components/LogPanel.vue'
 import TaskForm from './components/TaskForm.vue'
 import { useTask } from './composables/useTask'
@@ -12,6 +13,7 @@ const outDir = ref('downloads')
 const uiError = ref('')
 const theme = ref('light')
 const credDialogOpen = ref(false)
+const integrationSettingsOpen = ref(false)
 
 const {
   status,
@@ -120,6 +122,7 @@ onMounted(() => {
           <span v-else>未检测到凭据</span>
         </div>
 
+        <el-button class="utility-button" size="default" :icon="Setting" @click="integrationSettingsOpen = true">连接设置</el-button>
         <el-button class="utility-button" size="default" :icon="Key" @click="credDialogOpen = true">手动凭据</el-button>
         <el-button class="utility-button" size="default" :icon="Refresh" :loading="creds.loading" @click="refreshCreds(true)">
           刷新
@@ -178,6 +181,10 @@ onMounted(() => {
       :visible="credDialogOpen"
       @close="credDialogOpen = false"
       @saved="onCredSaved"
+    />
+    <IntegrationSettingsDialog
+      :visible="integrationSettingsOpen"
+      @close="integrationSettingsOpen = false"
     />
   </div>
 </template>

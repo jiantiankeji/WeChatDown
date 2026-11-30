@@ -68,6 +68,17 @@ export const pickDirectory = (initial = '') =>
 export const saveSettings = (payload) =>
   request('/api/settings', { method: 'POST', body: JSON.stringify(payload) })
 
+export const getIntegrationSettings = () => request('/api/integrations')
+
+export const saveIntegrationSettings = (payload) =>
+  request('/api/integrations', { method: 'POST', body: JSON.stringify(payload) })
+
+export const testIntegration = (kind, config) =>
+  request('/api/integrations/test', {
+    method: 'POST',
+    body: JSON.stringify({ kind, config }),
+  })
+
 export const previewArticles = (biz, offset = 0) =>
   request('/api/preview', {
     method: 'POST',

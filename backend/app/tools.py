@@ -12,7 +12,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from . import maintenance, monitor, mysql_sync
+from . import maintenance, monitor
+from .integrations import mysql_sync
 from .organizer import Organizer, repair_orphans
 
 DEFAULT_KNOWLEDGE = Path.home() / "Desktop" / "晋城职业技术学院知识库"

@@ -1,13 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把本地整理的公众号文章增量同步到 jzyh.toolbox_news。
-
-配置通过环境变量提供，避免把数据库密码写进仓库：
-    JZYH_DB_HOST      默认 182.92.125.235
-    JZYH_DB_PORT      默认 3306
-    JZYH_DB_USER      默认 jzyh
-    JZYH_DB_PASSWORD  必填
-    JZYH_DB_NAME      默认 jzyh
-"""
+"""把本地整理的公众号文章增量同步到已配置的 MySQL。"""
 
 from __future__ import annotations
 
@@ -23,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
-from . import paths
+from .settings import DB_ENV_KEYS, LEGACY_DB_ENV_KEYS, OSS_ENV_KEYS, read_env_file
 
 try:
     import pymysql
@@ -43,78 +35,102 @@ def normalize_title(text: str) -> str:
 
 def _read_local_env() -> dict[str, str]:
     """从项目根 data/db.env 读取数据库配置（KEY=VALUE）。"""
-    path = paths.DATA_DIR / "db.env"
-    values: dict[str, str] = {}
-    if path.exists():
-        try:
-            for line in path.read_text("utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip()
-        except OSError:
-            pass
-    return values
+    return read_env_file("db.env")
 
 
-def db_config() -> dict[str, Any]:
+def db_config(overrides: dict[str, str] | None = None) -> dict[str, Any]:
     local = _read_local_env()
-    password = os.environ.get("JZYH_DB_PASSWORD") or local.get("JZYH_DB_PASSWORD", "")
+
+    def value(field: str, default: str = "") -> str:
+        env_key = DB_ENV_KEYS[field]
+        legacy_key = LEGACY_DB_ENV_KEYS[field]
+        return str(
+            (overrides or {}).get(field)
+            or local.get(env_key)
+            or local.get(legacy_key)
+            or os.environ.get(env_key)
+            or os.environ.get(legacy_key)
+            or default
+        )
+
+    password = value("password")
     if not password:
-        raise RuntimeError("缺少数据库密码：请设置 JZYH_DB_PASSWORD 或写入 data/db.env")
+        raise RuntimeError("缺少数据库密码：请在前端连接设置中配置，或设置 MYSQL_PASSWORD")
+    host = value("host")
+    user = value("user")
+    database = value("database")
+    if not host or not user or not database:
+        raise RuntimeError("数据库连接未配置完整：请在前端连接设置中填写主机、用户名和数据库名")
     return {
-        "host": os.environ.get("JZYH_DB_HOST") or local.get("JZYH_DB_HOST", "182.92.125.235"),
-        "port": int(os.environ.get("JZYH_DB_PORT") or local.get("JZYH_DB_PORT", "3306")),
-        "user": os.environ.get("JZYH_DB_USER") or local.get("JZYH_DB_USER", "jzyh"),
+        "host": host,
+        "port": int(value("port", "3306")),
+        "user": user,
         "password": password,
-        "database": os.environ.get("JZYH_DB_NAME") or local.get("JZYH_DB_NAME", "jzyh"),
+        "database": database,
         "charset": "utf8mb4",
         "connect_timeout": 10,
     }
 
 
-def connect():
+def connect(overrides: dict[str, str] | None = None):
     if pymysql is None:
         raise RuntimeError("未安装 pymysql，请先 pip install pymysql")
-    return pymysql.connect(**db_config())
+    return pymysql.connect(**db_config(overrides))
+
+
+def test_database_connection(overrides: dict[str, str]) -> None:
+    conn = connect(overrides)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+    finally:
+        conn.close()
 
 
 def _read_env_file(name: str) -> dict[str, str]:
     """读取项目根 data/<name> 的 KEY=VALUE 配置。"""
-    path = paths.DATA_DIR / name
-    values: dict[str, str] = {}
-    if path.exists():
-        try:
-            for line in path.read_text("utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip()
-        except OSError:
-            pass
-    return values
+    return read_env_file(name)
 
 
 def oss_context():
     """构造 OSS 上传上下文；未配置密钥时返回 None（退化为保留远程图、丢弃本地图）。"""
     local = _read_env_file("oss.env")
-    ak = os.environ.get("OSS_ACCESS_KEY_ID") or local.get("OSS_ACCESS_KEY_ID", "")
-    sk = os.environ.get("OSS_ACCESS_KEY_SECRET") or local.get("OSS_ACCESS_KEY_SECRET", "")
-    if not ak or not sk:
+    ak_key = OSS_ENV_KEYS["access_key_id"]
+    sk_key = OSS_ENV_KEYS["access_key_secret"]
+    ak = local.get(ak_key) or os.environ.get(ak_key, "")
+    sk = local.get(sk_key) or os.environ.get(sk_key, "")
+    bucket_key = OSS_ENV_KEYS["bucket"]
+    bucket_name = local.get(bucket_key) or os.environ.get(bucket_key, "")
+    if not ak or not sk or not bucket_name:
         return None
     try:
         import oss2
     except ImportError:
         return None
-    endpoint = os.environ.get("OSS_ENDPOINT") or local.get("OSS_ENDPOINT", "https://oss-cn-beijing.aliyuncs.com")
-    bucket_name = os.environ.get("OSS_BUCKET") or local.get("OSS_BUCKET", "sxjczy")
-    prefix = (os.environ.get("OSS_PREFIX") or local.get("OSS_PREFIX", "jczy/news")).strip("/")
+    endpoint_key = OSS_ENV_KEYS["endpoint"]
+    prefix_key = OSS_ENV_KEYS["prefix"]
+    endpoint = local.get(endpoint_key) or os.environ.get(endpoint_key) or "https://oss-cn-hangzhou.aliyuncs.com"
+    prefix = (local.get(prefix_key) or os.environ.get(prefix_key, "")).strip("/")
     bucket = oss2.Bucket(oss2.Auth(ak, sk), endpoint, bucket_name)
     host = endpoint.replace("https://", "").replace("http://", "").rstrip("/")
     return {"bucket": bucket, "bucket_name": bucket_name, "prefix": prefix,
             "host": host, "cache": {}}
+
+
+def test_oss_connection(values: dict[str, str]) -> None:
+    try:
+        import oss2
+    except ImportError as exc:
+        raise RuntimeError("未安装 oss2，请重新安装后端依赖") from exc
+    ak = values.get("access_key_id", "")
+    sk = values.get("access_key_secret", "")
+    endpoint = values.get("endpoint", "").strip()
+    bucket_name = values.get("bucket", "").strip()
+    if not all((ak, sk, endpoint, bucket_name)):
+        raise ValueError("请填写 OSS Endpoint、Bucket、Access Key ID 和 Secret")
+    bucket = oss2.Bucket(oss2.Auth(ak, sk), endpoint, bucket_name)
+    bucket.get_bucket_info()
 
 
 def upload_local_image(path: Path, ctx: dict[str, Any]) -> str:

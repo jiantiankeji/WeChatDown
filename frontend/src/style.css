@@ -215,6 +215,15 @@ button, input, textarea { font: inherit; }
 .cred-tip { margin-bottom: 15px; }
 .cred-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
 .cred-grid .el-form-item { min-width: 0; }
+.integration-settings { min-height: 320px; }
+.integration-intro { margin: 0 0 17px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.integration-form .el-form-item { margin-bottom: 15px; }
+.integration-grid { display: grid; grid-template-columns: minmax(0, 1fr) 170px; gap: 0 14px; }
+.integration-grid .el-form-item { min-width: 0; }
+.integration-grid .el-input-number { width: 100%; }
+.integration-actions { display: flex; align-items: center; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.integration-state { margin-right: auto; color: var(--muted); font-size: 11px; }
+.secret-clears { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 
 @media (max-width: 1120px) {
   .app-main { grid-template-columns: minmax(320px, .9fr) minmax(0, 1.1fr); gap: 14px; }
@@ -260,6 +269,10 @@ button, input, textarea { font: inherit; }
   .preview-foot { flex-wrap: wrap; }
   .preview-count { width: 100%; }
   .cred-grid { grid-template-columns: 1fr; }
+  .integration-grid { grid-template-columns: minmax(0, 1fr) 112px; gap: 0 9px; }
+  .integration-actions { flex-wrap: wrap; }
+  .integration-state { width: 100%; margin-bottom: 3px; }
+  .integration-actions .el-button { flex: 1; margin-left: 0; }
   .el-dialog { width: calc(100vw - 24px) !important; margin-top: 5vh !important; }
   .el-dialog__body { padding: 16px; }
 }

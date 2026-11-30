@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import mysql_sync
+from .integrations import mysql_sync
 from .client import WeChatClient
 from .config import LOG, DownloadOptions
 from .credentials import scan_credentials

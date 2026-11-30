@@ -525,7 +525,7 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.sync_db and not options.dry_run:
         try:
-            from . import mysql_sync
+            from .integrations import mysql_sync
             result = mysql_sync.sync(out_dir, apply=True)
             LOG.info(
                 "数据库同步：新增 %s 篇，线上共 %s 条（最大 ID %s）",

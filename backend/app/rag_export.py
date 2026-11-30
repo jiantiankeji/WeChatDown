@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import mysql_sync
+from .integrations import mysql_sync
 from .config import LOG
 
 CATEGORY_ORDER = ["招生就业", "学生管理", "党团思政", "教学教务", "校园生活", "学院概况", "新闻动态"]

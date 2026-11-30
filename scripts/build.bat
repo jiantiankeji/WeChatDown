@@ -1,6 +1,6 @@
 ﻿@echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 if not exist "backend\.venv\Scripts\python.exe" (
     echo [错误] 未找到 backend\.venv，请先创建虚拟环境并安装依赖
@@ -8,7 +8,7 @@ if not exist "backend\.venv\Scripts\python.exe" (
     exit /b 1
 )
 
-backend\.venv\Scripts\python.exe build.py %*
+backend\.venv\Scripts\python.exe scripts\build.py %*
 set EXITCODE=%ERRORLEVEL%
 if not "%EXITCODE%"=="0" (
     echo.

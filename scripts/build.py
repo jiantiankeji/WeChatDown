@@ -2,9 +2,9 @@
 """一键打包：前端构建 + 后端 PyInstaller 打包为无控制台 exe。
 
 用法：
-    build.bat                 # 前端构建 + 打包 + 带上现有配置
-    build.bat --no-config     # 不带 data 配置（用于分发）
-    build.bat --skip-frontend # 跳过前端构建（改完后端时更快）
+    scripts/build.bat                 # 前端构建 + 打包 + 带上现有配置
+    scripts/build.bat --no-config     # 不带 data 配置（用于分发）
+    scripts/build.bat --skip-frontend # 跳过前端构建（改完后端时更快）
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
 BACKEND = ROOT / "backend"
 DIST = ROOT / "dist-release"
