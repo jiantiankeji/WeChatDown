@@ -422,6 +422,42 @@ def _collect(
     return candidates
 
 
+def list_credential_candidates(
+    extra_dirs: Optional[Iterable[Path]] = None,
+    max_files: int = MAX_WALK_FILES,
+    read_bytes: int = MAX_HOT_BYTES,
+    include_default_roots: bool = True,
+) -> list[Credentials]:
+    """收集热点扫描和兜底扫描中找到的候选，不返回明文以外的展示策略。"""
+    roots = _data_roots(extra_dirs, include_default_roots)
+    if not roots:
+        LOG.warning("未找到微信数据目录（微信是否已登录过？）")
+        return []
+
+    read_limit = max(256 * 1024, int(read_bytes))
+    candidates: list[Credentials] = []
+    seen: set[tuple[str, str]] = set()
+    for deep, budget in ((False, HOT_BUDGET), (True, WALK_BUDGET)):
+        if deep:
+            LOG.info("热点扫描完成，继续搜索微信数据目录中的候选凭据")
+        batch = _collect(
+            roots,
+            deep=deep,
+            read_limit=read_limit,
+            max_files=max_files,
+            deadline=time.monotonic() + budget,
+        )
+        for candidate in batch:
+            signature = (candidate.uin, candidate.key)
+            if signature not in seen:
+                candidates.append(candidate)
+                seen.add(signature)
+        if not deep:
+            LOG.info("热点凭据扫描发现 %d 个候选", len(candidates))
+    LOG.info("凭据扫描完成：共发现 %d 个不重复候选", len(candidates))
+    return candidates
+
+
 # ---------------------------------------------------------------------------
 # 对外接口
 # ---------------------------------------------------------------------------
@@ -465,7 +501,7 @@ def scan_credentials(
     verifier: Optional[Callable[[Credentials], bool]] = None,
     attempts: int = 1,
     delay: float = 0.0,
-    max_verify: int = 12,
+    max_verify: int = MAX_CANDIDATES * 2,
     wait_seconds: float = 0.0,
     include_default_roots: bool = True,
 ) -> Optional[Credentials]:

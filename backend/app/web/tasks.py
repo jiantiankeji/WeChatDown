@@ -15,12 +15,14 @@ from pathlib import Path
 
 from .. import cli, config, monitor, paths
 from ..client import WeChatClient
-from ..credentials import load_manual, scan_credentials
+from ..credentials import MAX_CANDIDATES, list_credential_candidates, load_manual, scan_credentials
 from ..utils import clean_filename
 
 TASKS: dict[str, dict] = {}
 TASKS_LOCK = threading.Lock()
 CREDS_CACHE: dict[str, object] = {"value": None, "at": 0.0}
+VERIFIED_CREDENTIALS: dict[str, tuple[config.Credentials, float]] = {}
+VERIFIED_CREDENTIALS_LOCK = threading.Lock()
 
 
 class QueueLogHandler(logging.Handler):
@@ -92,6 +94,140 @@ def read_credentials(force: bool = False, wait_seconds: float = 0.0) -> dict:
             payload = {"found": False, "manual": False}
     CREDS_CACHE.update(value=payload, at=now)
     return payload
+
+
+def start_credential_refresh(biz: str = "") -> str:
+    """异步扫描凭据并在有公众号标识时逐个验证，通过任务日志实时回传进度。"""
+    biz = str(biz or "").strip()
+    task_id = uuid.uuid4().hex[:12]
+    sink: queue.Queue = queue.Queue()
+    task = {
+        "id": task_id,
+        "queue": sink,
+        "status": "running",
+        "code": None,
+        "started": time.time(),
+        "finished": None,
+        "kind": "credentials",
+    }
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+
+    def worker() -> None:
+        handler = QueueLogHandler(sink)
+        handler.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%H:%M:%S"))
+        config.LOG.addHandler(handler)
+        config.LOG.setLevel(logging.INFO)
+        status = "done"
+        selected: config.Credentials | None = None
+        candidates = []
+        candidate_states: list[dict[str, str]] = []
+        manual = load_manual()
+        try:
+            config.LOG.info("开始刷新微信凭据%s", f"（公众号 {biz}）" if biz else "")
+            if manual is not None:
+                candidates = [manual]
+                config.LOG.info("检测到手动凭据，自动扫描候选已跳过")
+            else:
+                candidates = list_credential_candidates()
+
+            if not candidates:
+                config.LOG.warning("没有发现凭据候选；请在微信中打开一篇公众号文章后重试")
+
+            for index, candidate in enumerate(candidates, 1):
+                source_name = Path(candidate.source).name if candidate.source else "未知来源"
+                candidate_states.append({
+                    "index": str(index),
+                    "uin": masked(candidate.uin),
+                    "key": masked(candidate.key),
+                    "source": source_name,
+                    "status": "待验证" if biz else "待验证（请先解析公众号）",
+                })
+                config.LOG.info(
+                    "候选 %d/%d：uin=%s，key=%s，来源=%s",
+                    index, len(candidates), masked(candidate.uin), masked(candidate.key), source_name,
+                )
+
+            if not biz:
+                config.LOG.info("尚未解析公众号：已列出候选，暂不请求验证")
+            else:
+                max_verify = len(candidates)
+                for index, candidate in enumerate(candidates[:max_verify], 1):
+                    state = candidate_states[index - 1]
+                    config.LOG.info("开始验证第 %d 个候选（共 %d 个待验证）", index, max_verify)
+                    try:
+                        valid = WeChatClient(candidate, timeout=20, retries=1).verify(biz)
+                    except Exception as exc:
+                        valid = False
+                        config.LOG.warning("第 %d 个候选验证请求失败（%s）", index, type(exc).__name__)
+                    if valid:
+                        state["status"] = "验证通过"
+                        selected = candidate
+                        config.LOG.info("第 %d 个候选验证通过，后续候选不再请求", index)
+                        break
+                    state["status"] = "验证失败"
+                    config.LOG.info("第 %d 个候选验证失败", index)
+
+
+            if selected is None and not biz and candidates:
+                selected = candidates[0]
+
+            if selected and biz:
+                passed_index = next(
+                    (index for index, item in enumerate(candidate_states) if item["status"] == "验证通过"),
+                    None,
+                )
+                if passed_index is not None:
+                    for state in candidate_states[passed_index + 1:]:
+                        if state["status"] == "待验证":
+                            state["status"] = "本轮未验证（已找到可用凭据）"
+            elif biz and candidates:
+                config.LOG.warning("已逐个验证本轮发现的 %d 个候选，均未通过", len(candidates))
+
+            if selected and biz and candidate_states:
+                with VERIFIED_CREDENTIALS_LOCK:
+                    VERIFIED_CREDENTIALS[biz] = (selected, time.time())
+
+            result = {
+                "found": bool(candidates),
+                "manual": manual is not None,
+                "verified": bool(selected and biz and any(item["status"] == "验证通过" for item in candidate_states)),
+                "verification_failed": bool(biz and candidates and selected is None),
+                "uin": masked(selected.uin) if selected else "",
+                "key": masked(selected.key) if selected else "",
+                "pass_ticket": masked(selected.pass_ticket) if selected else "",
+                "source": Path(selected.source).name if selected and selected.source else "",
+                "candidates": candidate_states,
+            }
+            CREDS_CACHE.update(value={key: value for key, value in result.items() if key != "candidates"}, at=time.time())
+            sink.put({"type": "credential_result", **result})
+        except Exception as exc:
+            status = "failed"
+            config.LOG.exception("凭据扫描失败：%s", type(exc).__name__)
+            sink.put({
+                "type": "credential_result",
+                "found": False,
+                "manual": manual is not None,
+                "verified": False,
+                "candidates": candidate_states,
+                "error": "凭据扫描失败，请查看后端日志。",
+            })
+        finally:
+            try:
+                config.LOG.removeHandler(handler)
+            except Exception:
+                pass
+            task.update(status=status, code=0 if status == "done" else 1, finished=time.time())
+            sink.put({
+                "type": "status",
+                "status": status,
+                "code": task["code"],
+                "stats": {"ok": 0, "skipped": 0, "failed": 0, "planned": 0},
+                "elapsed": round(float(task["finished"]) - float(task["started"]), 1),
+            })
+
+    threading.Thread(target=worker, name=f"credentials-{task_id}", daemon=True).start()
+    return task_id
 
 
 def classify_links(raw: str) -> list[dict]:
@@ -191,11 +327,22 @@ def preview_articles(biz: str, offset: int = 0) -> dict:
     verified = False
     cred = load_manual()
     if cred is None:
+        with VERIFIED_CREDENTIALS_LOCK:
+            cached = VERIFIED_CREDENTIALS.get(biz)
+        if cached and time.time() - cached[1] < 600:
+            cred = cached[0]
+            verified = True
+    if cred is None:
 
         def _verify(candidate: config.Credentials) -> bool:
             return WeChatClient(candidate, timeout=20).verify(biz)
 
-        cred = scan_credentials(verifier=_verify, attempts=2, delay=1.0, max_verify=12)
+        cred = scan_credentials(
+            verifier=_verify,
+            attempts=2,
+            delay=1.0,
+            max_verify=MAX_CANDIDATES * 2,
+        )
         verified = cred is not None
     if not cred or not cred.complete():
         raise RuntimeError(

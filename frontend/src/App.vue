@@ -1,12 +1,14 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Key, Moon, Refresh, Setting, Sunny } from '@element-plus/icons-vue'
 import CredentialDialog from './components/CredentialDialog.vue'
+import DownloadPanel from './components/DownloadPanel.vue'
 import IntegrationSettingsDialog from './components/IntegrationSettingsDialog.vue'
 import LogPanel from './components/LogPanel.vue'
+import PreviewPanel from './components/PreviewPanel.vue'
 import TaskForm from './components/TaskForm.vue'
 import { useTask } from './composables/useTask'
-import { getCredentials, openFolder } from './lib/api'
+import { getCredentials, openFolder, startCredentialRefresh, streamTask } from './lib/api'
 
 const creds = ref({ loading: true, found: false, manual: false })
 const outDir = ref('downloads')
@@ -14,6 +16,9 @@ const uiError = ref('')
 const theme = ref('light')
 const credDialogOpen = ref(false)
 const integrationSettingsOpen = ref(false)
+const source = ref(null)
+const selectedArticles = ref([])
+const activeArticle = ref(null)
 
 const {
   status,
@@ -25,11 +30,12 @@ const {
   logs,
   error,
   start,
-  startMonitor,
-  startRagExport,
   stop,
   clearLogs,
+  appendLog,
 } = useTask()
+
+let closeCredentialStream = null
 
 function applyTheme(value) {
   theme.value = value
@@ -48,7 +54,39 @@ function toggleTheme() {
 }
 
 async function refreshCreds(force = false) {
+  if (force && creds.value.loading) return
   creds.value = { ...creds.value, loading: true }
+  if (force) {
+    closeCredentialStream?.()
+    appendLog({ level: 'INFO', message: '开始刷新凭据…' })
+    try {
+      const task = await startCredentialRefresh(source.value?.biz || '')
+      closeCredentialStream = streamTask(task.task_id, {
+        onLog: appendLog,
+        onEvent: (event) => {
+          if (event.type !== 'credential_result') return
+          const { candidates, error: scanError, ...credentialState } = event
+          creds.value = { ...credentialState, loading: true }
+          if (scanError) appendLog({ level: 'ERROR', message: scanError })
+          if (candidates?.length) {
+            appendLog({ level: 'INFO', message: `候选凭据列表：${candidates.length} 个（详细状态见上方逐项日志）` })
+          }
+        },
+        onStatus: (event) => {
+          creds.value = { ...creds.value, loading: false }
+          if (event.status === 'failed') {
+            appendLog({ level: 'ERROR', message: '凭据刷新任务异常结束' })
+          }
+          closeCredentialStream?.()
+          closeCredentialStream = null
+        },
+      })
+    } catch (exc) {
+      creds.value = { ...creds.value, loading: false }
+      appendLog({ level: 'ERROR', message: `无法启动凭据刷新：${exc.message}` })
+    }
+    return
+  }
   try {
     const data = await getCredentials(force)
     creds.value = { ...data, loading: false }
@@ -66,16 +104,6 @@ function onSubmit(payload) {
   uiError.value = ''
   outDir.value = payload.out || 'downloads'
   start(payload)
-}
-
-function onRagExport(payload) {
-  uiError.value = ''
-  startRagExport(payload)
-}
-
-function onMonitor() {
-  uiError.value = ''
-  startMonitor({ dry_run: false })
 }
 
 async function onOpen() {
@@ -99,16 +127,22 @@ onMounted(() => {
   )
   refreshCreds()
 })
+
+onBeforeUnmount(() => {
+  closeCredentialStream?.()
+  closeCredentialStream = null
+})
 </script>
 
 <template>
   <div class="app-shell">
+    <a class="skip-link" href="#main">跳到主要内容</a>
     <header class="app-header">
       <div class="app-brand">
         <span class="logo" aria-hidden="true"><span></span></span>
         <div class="brand-copy">
           <span class="name">微信公众号下载器</span>
-          <span class="sub">单篇 · 批量 · 预览</span>
+          <span class="sub">公众号文章归档工作台</span>
         </div>
       </div>
 
@@ -117,7 +151,7 @@ onMounted(() => {
           <span class="status-indicator"></span>
           <span v-if="creds.loading">正在检测凭据</span>
           <span v-else-if="creds.found">
-            {{ creds.manual ? '手动凭据' : '凭据候选' }}{{ creds.verified ? ' · 已验证' : ' · 未验证' }}<span v-if="creds.uin" class="credential-uin">{{ creds.uin }}</span>
+            {{ creds.manual ? '手动凭据' : '凭据候选' }}{{ creds.verified ? ' · 已验证' : creds.verification_failed ? ' · 验证未通过' : ' · 未验证' }}<span v-if="creds.uin" class="credential-uin">{{ creds.uin }}</span>
           </span>
           <span v-else>未检测到凭据</span>
         </div>
@@ -138,30 +172,44 @@ onMounted(() => {
       </div>
     </header>
 
-    <main class="app-main">
+    <main id="main" class="app-main" tabindex="-1">
       <section class="page-intro">
-        <div>
+        <div class="intro-copy">
           <p class="page-kicker">文章采集与归档</p>
-          <h1>单篇、批量与预览，一处完成。</h1>
-          <p class="page-description">粘贴公众号文章或主页链接，配置导出选项并查看任务进度。</p>
+          <h1>识别公众号，挑选文章，批量归档。</h1>
+          <p class="page-description">粘贴任意一篇公众号文章链接，浏览该号的文章列表，选好内容与下载配置后统一开始。</p>
         </div>
-        <div class="intro-note">
-          <span class="intro-note-label">支持方式</span>
-          <span>单篇文章 <i></i> 公众号批量 <i></i> 文章预览</span>
-        </div>
+        <ol class="intro-steps" aria-label="工作流程">
+          <li><b>01</b>解析来源</li>
+          <li><b>02</b>自选文章</li>
+          <li><b>03</b>阅读正文</li>
+          <li><b>04</b>下载配置</li>
+        </ol>
       </section>
 
       <TaskForm
+        :credentials-ready="creds.found && creds.verified"
+        @resolved="source = $event"
+        @refresh-creds="refreshCreds(true)"
+      />
+
+      <PreviewPanel
+        :source="source"
+        :credentials-ready="creds.found && creds.verified"
+        @selection-change="selectedArticles = $event"
+        @active-change="activeArticle = $event"
+        @refresh-creds="refreshCreds(true)"
+      />
+
+      <DownloadPanel
+        :selected="selectedArticles"
+        :active="activeArticle"
         :running="running"
         :finished="finished"
         :error="error || uiError"
         @submit="onSubmit"
         @stop="stop"
         @open="onOpen"
-        @export="onOpen"
-        @monitor="onMonitor"
-        @rag-export="onRagExport"
-        @refresh-creds="refreshCreds(true)"
       />
 
       <LogPanel

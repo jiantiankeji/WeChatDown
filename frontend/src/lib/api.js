@@ -17,6 +17,12 @@ export const getHealth = () => request('/api/health')
 export const getCredentials = (force = false) =>
   request(`/api/credentials${force ? '?refresh=1' : ''}`)
 
+export const startCredentialRefresh = (biz = '') =>
+  request('/api/credentials/refresh', {
+    method: 'POST',
+    body: JSON.stringify({ biz }),
+  })
+
 export const saveCredentials = (payload) =>
   request('/api/credentials', { method: 'POST', body: JSON.stringify(payload) })
 
@@ -83,6 +89,18 @@ export const previewArticles = (biz, offset = 0) =>
   request('/api/preview', {
     method: 'POST',
     body: JSON.stringify({ biz, offset }),
+  })
+
+export const resolveSource = (url) =>
+  request('/api/resolve-source', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  })
+
+export const getArticleContent = (url) =>
+  request('/api/article-content', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
   })
 
 export const exportSelected = (articles, name = '选中文章') =>

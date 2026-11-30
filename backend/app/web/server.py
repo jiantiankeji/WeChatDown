@@ -12,7 +12,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from .. import config, paths
 from ..client import WeChatClient
@@ -23,7 +23,7 @@ from ..integrations.settings import (
     resolve_test_values,
     save_integration_settings,
 )
-from ..parser import extract_article_meta
+from ..parser import extract_article_meta, get_content_node
 from ..shortcuts import ShortcutStore
 from ..utils import setup_logging
 from .tasks import (
@@ -32,6 +32,7 @@ from .tasks import (
     export_selected,
     preview_articles,
     read_credentials,
+    start_credential_refresh,
     start_monitor_task,
     start_rag_export,
     start_task,
@@ -53,6 +54,57 @@ def resolve_shortcut(url: str) -> tuple[str, str, str]:
         return name, biz, final_url
     except Exception:
         return url, "", url
+
+
+def resolve_article_source(url: str) -> dict:
+    """解析任意公众号文章链接，返回公众号和文章的基础信息。"""
+    target = url.strip()
+    if not target.startswith(("http://", "https://")):
+        raise ValueError("请输入有效的文章链接（需以 http:// 或 https:// 开头）")
+    host = (urlparse(target).hostname or "").lower()
+    if not (host == "wxurl.cn" or host.endswith(".wxurl.cn") or host == "weixin.qq.com" or host.endswith(".weixin.qq.com")):
+        raise ValueError("请粘贴微信公众平台文章链接")
+    client = WeChatClient(config.Credentials(), timeout=20, retries=1)
+    final_url, biz = client.resolve_link(target)
+    if not biz:
+        raise ValueError("链接已打开，但没有解析出公众号标识。请确认链接是公众号文章链接。")
+    _, soup = client.fetch_article(final_url)
+    meta = extract_article_meta(soup)
+    safe_url = urlparse(final_url)
+    safe_query = urlencode([
+        (key, value) for key, value in parse_qsl(safe_url.query, keep_blank_values=True)
+        if key.lower() not in {"key", "uin", "pass_ticket", "appmsg_token", "wxtoken"}
+    ])
+    return {
+        "biz": biz,
+        "name": meta.get("nickname") or "微信公众号",
+        "title": meta.get("title") or "",
+        "url": urlunparse(safe_url._replace(query=safe_query)),
+        "publish_time": meta.get("publish_time") or "",
+        "cover": meta.get("cover") or "",
+    }
+
+
+def preview_article_content(url: str) -> dict:
+    """抓取文章正文供本地预览，并移除脚本等主动内容。"""
+    client = WeChatClient(config.Credentials(), timeout=20, retries=1)
+    final_url, _ = client.resolve_link(url.strip())
+    _, soup = client.fetch_article(final_url)
+    meta = extract_article_meta(soup)
+    content = get_content_node(soup)
+    if content is None:
+        raise ValueError("没有从页面中找到文章正文")
+    for node in content.find_all(["script", "style", "iframe", "object", "embed", "form"]):
+        node.decompose()
+    for node in [content, *content.find_all(True)]:
+        for attribute in list(node.attrs):
+            if attribute.lower().startswith("on") or attribute.lower() == "style":
+                del node.attrs[attribute]
+        for attribute in ("href", "src"):
+            value = node.get(attribute)
+            if isinstance(value, str) and value.strip().lower().startswith("javascript:"):
+                del node.attrs[attribute]
+    return {"title": meta.get("title") or "", "content_html": str(content)}
 
 
 def open_folder(path_text: str) -> bool:
@@ -384,6 +436,46 @@ npm run build</pre>
         if route == "/api/classify":
             payload = self._read_json()
             self._send_json({"links": classify_links(str(payload.get("links") or ""))})
+            return
+
+        if route == "/api/credentials/refresh":
+            payload = self._read_json()
+            task_id = start_credential_refresh(str(payload.get("biz") or ""))
+            self._send_json({"task_id": task_id})
+            return
+
+        if route == "/api/resolve-source":
+            payload = self._read_json()
+            url = str(payload.get("url") or "").strip()
+            if not url:
+                self._send_json({"error": "请先粘贴一篇公众号文章链接"}, 400)
+                return
+            try:
+                source = resolve_article_source(url)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self._send_json({"error": f"解析文章链接失败：{exc}"}, 502)
+                return
+            self._send_json(source)
+            return
+
+        if route == "/api/article-content":
+            payload = self._read_json()
+            url = str(payload.get("url") or "").strip()
+            if not url:
+                self._send_json({"error": "缺少文章链接"}, 400)
+                return
+            try:
+                content = preview_article_content(url)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:
+                self._send_json({"error": f"文章预览失败：{exc}"}, 502)
+                return
+            self._send_json(content)
             return
 
         if route == "/api/preview":

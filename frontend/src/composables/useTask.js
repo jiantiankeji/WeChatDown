@@ -129,6 +129,14 @@ export function useTask() {
     logs.value = []
   }
 
+  function appendLog(item) {
+    pushLog({
+      time: item.time || nowTime(),
+      level: item.level || 'INFO',
+      message: String(item.message || ''),
+    })
+  }
+
   onBeforeUnmount(() => {
     closeStream?.()
     closeStream = null
@@ -150,5 +158,6 @@ export function useTask() {
     startRagExport,
     stop,
     clearLogs,
+    appendLog,
   }
 }

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
+import { Tickets } from '@element-plus/icons-vue'
 
 const props = defineProps({
   status: { type: String, default: 'idle' },
@@ -60,7 +61,10 @@ async function copyPath() {
   <el-card shadow="never" class="log-card">
     <template #header>
       <div class="card-title">
-        <span class="title">日志</span>
+        <span class="title-group">
+          <span class="title">运行日志</span>
+          <span class="title-sub">实时进度与错误</span>
+        </span>
         <div class="log-head-right">
           <el-tag :type="statusType" effect="light" size="small">{{ statusText }}</el-tag>
           <span v-if="hasResult && elapsed != null" class="log-elapsed">用时 {{ elapsed }} 秒</span>
@@ -69,10 +73,10 @@ async function copyPath() {
     </template>
 
     <div class="stat-row">
-      <span>成功 <b>{{ stats.ok }}</b></span>
-      <span>匹配 <b>{{ stats.planned }}</b></span>
-      <span>跳过 <b>{{ stats.skipped }}</b></span>
-      <span :class="{ failed: stats.failed > 0 }">失败 <b>{{ stats.failed }}</b></span>
+      <span class="ok"><small>成功</small><b>{{ stats.ok }}</b></span>
+      <span><small>匹配</small><b>{{ stats.planned }}</b></span>
+      <span><small>跳过</small><b>{{ stats.skipped }}</b></span>
+      <span :class="{ failed: stats.failed > 0 }"><small>失败</small><b>{{ stats.failed }}</b></span>
     </div>
 
     <el-progress
@@ -100,7 +104,9 @@ async function copyPath() {
 
     <el-scrollbar ref="scrollbarRef" class="log-box">
       <p v-if="!filteredLogs.length" class="log-empty">
-        {{ logs.length ? '当前筛选下没有日志。' : '等待任务开始：粘贴链接后点“开始下载”，或从快捷列表进入“预览”。' }}
+        <span class="log-empty-icon" aria-hidden="true"><Tickets /></span>
+        <strong>{{ logs.length ? '当前筛选下没有日志' : '暂无任务日志' }}</strong>
+        <small>{{ logs.length ? '切换到「全部」查看其他级别的日志。' : '解析公众号并开始下载后，这里会实时显示进度、警告与错误。' }}</small>
       </p>
       <div
         v-for="(item, index) in filteredLogs"
