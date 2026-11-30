@@ -24,6 +24,7 @@ const {
   error,
   start,
   startMonitor,
+  startRagExport,
   stop,
   clearLogs,
 } = useTask()
@@ -65,6 +66,11 @@ function onSubmit(payload) {
   start(payload)
 }
 
+function onRagExport(payload) {
+  uiError.value = ''
+  startRagExport(payload)
+}
+
 function onMonitor() {
   uiError.value = ''
   startMonitor({ dry_run: false })
@@ -97,29 +103,29 @@ onMounted(() => {
   <div class="app-shell">
     <header class="app-header">
       <div class="app-brand">
-        <span class="logo"></span>
-        <span class="name">微信公众号下载器</span>
-        <span class="sub">单篇 · 批量 · 预览</span>
+        <span class="logo" aria-hidden="true"><span></span></span>
+        <div class="brand-copy">
+          <span class="name">微信公众号下载器</span>
+          <span class="sub">单篇 · 批量 · 预览</span>
+        </div>
       </div>
 
       <div class="header-actions">
-        <el-tag
-          :type="creds.found ? (creds.verified ? 'success' : 'warning') : 'danger'"
-          effect="light"
-          round
-        >
-          <template v-if="creds.loading">检测凭据中…</template>
-          <template v-else-if="creds.found">
-            {{ creds.manual ? '手动凭据' : '凭据候选' }}{{ creds.verified ? '（已验证）' : '（未验证）' }} · {{ creds.uin }}
-          </template>
-          <template v-else>未检测到凭据</template>
-        </el-tag>
+        <div class="credential-status" :class="{ 'is-ready': creds.found && creds.verified, 'is-pending': creds.loading }">
+          <span class="status-indicator"></span>
+          <span v-if="creds.loading">正在检测凭据</span>
+          <span v-else-if="creds.found">
+            {{ creds.manual ? '手动凭据' : '凭据候选' }}{{ creds.verified ? ' · 已验证' : ' · 未验证' }}<span v-if="creds.uin" class="credential-uin">{{ creds.uin }}</span>
+          </span>
+          <span v-else>未检测到凭据</span>
+        </div>
 
-        <el-button size="small" :icon="Key" @click="credDialogOpen = true">手动凭据</el-button>
-        <el-button size="small" :icon="Refresh" :loading="creds.loading" @click="refreshCreds(true)">
+        <el-button class="utility-button" size="default" :icon="Key" @click="credDialogOpen = true">手动凭据</el-button>
+        <el-button class="utility-button" size="default" :icon="Refresh" :loading="creds.loading" @click="refreshCreds(true)">
           刷新
         </el-button>
         <el-button
+          class="theme-button"
           size="small"
           circle
           :icon="theme === 'dark' ? Sunny : Moon"
@@ -130,6 +136,18 @@ onMounted(() => {
     </header>
 
     <main class="app-main">
+      <section class="page-intro">
+        <div>
+          <p class="page-kicker">文章采集与归档</p>
+          <h1>单篇、批量与预览，一处完成。</h1>
+          <p class="page-description">粘贴公众号文章或主页链接，配置导出选项并查看任务进度。</p>
+        </div>
+        <div class="intro-note">
+          <span class="intro-note-label">支持方式</span>
+          <span>单篇文章 <i></i> 公众号批量 <i></i> 文章预览</span>
+        </div>
+      </section>
+
       <TaskForm
         :running="running"
         :finished="finished"
@@ -139,6 +157,7 @@ onMounted(() => {
         @open="onOpen"
         @export="onOpen"
         @monitor="onMonitor"
+        @rag-export="onRagExport"
         @refresh-creds="refreshCreds(true)"
       />
 

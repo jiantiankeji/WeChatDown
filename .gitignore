@@ -14,6 +14,11 @@ dist-release/
 build/
 dist/
 
+# 本地配置（含密钥，勿提交）
+backend/data/
+backend/.venv-build/
+data/
+
 # 运行产物
 downloads/
 *.log
@@ -27,6 +32,7 @@ data/db.env
 
 # 工作区残留文件
 .reasonix
+.rea/
 
 #源文件
 微信公众号批量下载工具4.7.exe

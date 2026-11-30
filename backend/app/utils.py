@@ -24,7 +24,11 @@ SHORT_LINK_PATH_RE = re.compile(r"^/s/[A-Za-z0-9_-]{6,}$")
 
 def setup_logging(verbose: bool = False, log_file: Optional[Path] = None) -> None:
     LOG.setLevel(logging.DEBUG if verbose else logging.INFO)
-    LOG.handlers.clear()
+    # 只移除控制台/文件 handler，保留 Web 任务注入的队列 handler，
+    # 否则 cli 初始化日志时会把 SSE 日志通道一并清掉（任务日志为空）。
+    for handler in list(LOG.handlers):
+        if isinstance(handler, (logging.StreamHandler, logging.FileHandler)):
+            LOG.removeHandler(handler)
     fmt = logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
 
     console = logging.StreamHandler(sys.stdout)

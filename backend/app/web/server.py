@@ -12,9 +12,9 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import config
+from .. import config, paths
 from ..client import WeChatClient
 from ..credentials import clear_manual, parse_credentials_from_text, save_manual
 from ..parser import extract_article_meta
@@ -27,13 +27,13 @@ from .tasks import (
     preview_articles,
     read_credentials,
     start_monitor_task,
+    start_rag_export,
     start_task,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-FRONTEND_DIST = Path(os.environ.get("WECHAT_DL_DIST", PROJECT_ROOT / "frontend" / "dist")).resolve()
-DOWNLOADS = PROJECT_ROOT / "downloads"
-SHORTCUTS = ShortcutStore(PROJECT_ROOT / "data" / "shortcuts.json")
+PROJECT_ROOT = paths.APP_HOME
+FRONTEND_DIST = Path(os.environ.get("WECHAT_DL_DIST", str(paths.FRONTEND_DIST))).resolve()
+SHORTCUTS = ShortcutStore(paths.DATA_DIR / "shortcuts.json")
 
 
 def resolve_shortcut(url: str) -> tuple[str, str, str]:
@@ -50,7 +50,7 @@ def resolve_shortcut(url: str) -> tuple[str, str, str]:
 
 
 def open_folder(path_text: str) -> bool:
-    path = Path(path_text or "downloads").expanduser()
+    path = Path(path_text).expanduser() if path_text else paths.download_dir()
     if not path.is_absolute():
         path = PROJECT_ROOT / path
     path = path.resolve()
@@ -66,6 +66,33 @@ def open_folder(path_text: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def pick_directory(initial: str = "") -> str:
+    """调用系统目录选择对话框（子进程），返回用户选择的绝对路径。"""
+    import tempfile
+
+    fd, out_path = tempfile.mkstemp(suffix=".json", prefix="wx-dl-pick-")
+    os.close(fd)
+    try:
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--pick-dir", initial, out_path]
+            cwd = None
+        else:
+            backend_root = Path(__file__).resolve().parents[2]
+            cmd = [sys.executable, "-m", "app.pick_dir", initial, out_path]
+            cwd = str(backend_root)
+        subprocess.run(cmd, cwd=cwd, timeout=180, check=False)
+        raw = Path(out_path).read_text("utf-8") if Path(out_path).exists() else "{}"
+        data = json.loads(raw or "{}")
+        if data.get("error"):
+            raise RuntimeError(data["error"])
+        return str(data.get("path") or "")
+    finally:
+        try:
+            os.unlink(out_path)
+        except OSError:
+            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -152,10 +179,25 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
         if route == "/api/credentials":
-            self._send_json(read_credentials(force="refresh=1" in parsed.query))
+            query = parse_qs(parsed.query)
+            try:
+                wait = max(0.0, min(60.0, float((query.get("wait") or ["0"])[0])))
+            except (TypeError, ValueError):
+                wait = 0.0
+            force = "refresh=1" in parsed.query or wait > 0
+            self._send_json(read_credentials(force=force, wait_seconds=wait))
             return
         if route == "/api/shortcuts":
             self._send_json({"items": SHORTCUTS.list()})
+            return
+        if route == "/api/settings":
+            current = paths.download_dir()
+            default = paths.default_download_dir()
+            self._send_json({
+                "download_dir": str(current),
+                "default_dir": str(default),
+                "customized": str(current) != str(default),
+            })
             return
         if route.startswith("/api/status/"):
             task = TASKS.get(route.rsplit("/", 1)[-1])
@@ -241,6 +283,26 @@ npm run build</pre>
     def do_POST(self) -> None:
         route = urlparse(self.path).path
 
+        if route == "/api/pick-directory":
+            payload = self._read_json()
+            try:
+                selected = pick_directory(str(payload.get("initial") or ""))
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"error": f"打开目录选择器失败：{exc}"}, 500)
+                return
+            self._send_json({"path": selected})
+            return
+
+        if route == "/api/settings":
+            payload = self._read_json()
+            try:
+                target = paths.set_download_dir(str(payload.get("download_dir") or ""))
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True, "download_dir": str(target)})
+            return
+
         if route == "/api/credentials":
             payload = self._read_json()
             text = str(payload.get("url") or "").strip()
@@ -303,7 +365,7 @@ npm run build</pre>
                 return
             try:
                 result = export_selected(
-                    rows, str(payload.get("name") or "选中文章"), DOWNLOADS
+                    rows, str(payload.get("name") or "选中文章"), paths.download_dir()
                 )
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, 400)
@@ -348,6 +410,16 @@ npm run build</pre>
             self._send_json({"task_id": task_id})
             return
 
+        if route == "/api/rag-export":
+            payload = self._read_json()
+            try:
+                task_id = start_rag_export(payload)
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"error": f"无法启动整理任务：{exc}"}, 500)
+                return
+            self._send_json({"task_id": task_id})
+            return
+
         if route == "/api/monitor":
             payload = self._read_json()
             try:
@@ -370,7 +442,7 @@ npm run build</pre>
 
         if route == "/api/open-folder":
             payload = self._read_json()
-            ok = open_folder(str(payload.get("path") or "downloads"))
+            ok = open_folder(str(payload.get("path") or paths.download_dir()))
             self._send_json({"ok": ok}, 200 if ok else 404)
             return
 
@@ -393,8 +465,9 @@ npm run build</pre>
 def main() -> int:
     port = int(os.environ.get("PORT", "8765"))
     host = os.environ.get("HOST", "127.0.0.1")
-    DOWNLOADS.mkdir(parents=True, exist_ok=True)
-    setup_logging(False, DOWNLOADS / "wechat_dl.log")
+    paths.ensure_dirs()
+    paths.ensure_user_data()
+    setup_logging(False, paths.download_dir() / "wechat_dl.log")
     server = ThreadingHTTPServer((host, port), Handler)
     print(f"微信公众号下载器已启动：http://{host}:{port}")
     print(f"前端目录：{FRONTEND_DIST}")

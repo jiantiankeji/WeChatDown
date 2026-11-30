@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -34,6 +35,24 @@ def find_browser() -> Optional[str]:
     return None
 
 
+def _pdf_profile_dir() -> Path:
+    """选一个可写临时目录作为浏览器 profile，避免打到 exe 所在目录。"""
+    candidates = []
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Temp")
+    candidates.append(Path(tempfile.gettempdir()))
+    for base in candidates:
+        try:
+            if base.is_dir() and os.access(base, os.W_OK):
+                profile = base / "wechat_dl_pdf_profile"
+                profile.mkdir(parents=True, exist_ok=True)
+                return profile
+        except OSError:
+            continue
+    return Path(tempfile.mkdtemp(prefix="wechat_dl_pdf_"))
+
+
 def html_to_pdf(html_path: Path, pdf_path: Path, timeout: float = 90) -> bool:
     """用无头 Edge/Chrome 把本地 HTML 打印为 PDF。"""
     browser = find_browser()
@@ -41,7 +60,7 @@ def html_to_pdf(html_path: Path, pdf_path: Path, timeout: float = 90) -> bool:
         LOG.warning("未找到 Edge/Chrome，无法导出 PDF（可选择 md/html/txt）")
         return False
 
-    profile = Path(tempfile.gettempdir()) / "wechat_dl_pdf_profile"
+    profile = _pdf_profile_dir()
     cmd = [
         browser,
         "--headless",

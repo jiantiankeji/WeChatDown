@@ -2,11 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Close, Download, FolderOpened, Link, Plus, View } from '@element-plus/icons-vue'
 import PreviewPanel from './PreviewPanel.vue'
+import { ElMessage } from 'element-plus'
 import {
   addShortcut,
   classifyLinks,
   deleteShortcut,
+  getSettings,
   getShortcuts,
+  pickDirectory,
+  saveSettings,
 } from '../lib/api'
 
 const props = defineProps({
@@ -15,7 +19,7 @@ const props = defineProps({
   error: { type: String, default: '' },
 })
 
-const emit = defineEmits(['submit', 'stop', 'open', 'export', 'monitor', 'refresh-creds'])
+const emit = defineEmits(['submit', 'stop', 'open', 'export', 'monitor', 'refresh-creds', 'rag-export'])
 
 const links = ref('')
 const detected = ref([])
@@ -40,6 +44,9 @@ const bizHint = ref('')
 const localError = ref('')
 const shortcuts = ref([])
 const activePanels = ref(['options'])
+const outDir = ref('')
+const defaultOutDir = ref('')
+const savingPath = ref(false)
 
 let classifyTimer = null
 
@@ -123,6 +130,38 @@ function getBiz() {
   }
 }
 
+async function loadSettings() {
+  try {
+    const data = await getSettings()
+    outDir.value = data.download_dir || ''
+    defaultOutDir.value = data.default_dir || ''
+  } catch {
+    /* 读取失败时保持默认 */
+  }
+}
+
+async function browsePath() {
+  try {
+    const data = await pickDirectory(outDir.value || defaultOutDir.value)
+    if (data.path) outDir.value = data.path
+  } catch (error) {
+    ElMessage.error(error.message || '打开目录选择器失败')
+  }
+}
+
+async function savePath() {
+  savingPath.value = true
+  try {
+    const data = await saveSettings({ download_dir: outDir.value.trim() })
+    outDir.value = data.download_dir || ''
+    ElMessage.success('保存路径已更新')
+  } catch (error) {
+    ElMessage.error(error.message || '保存失败')
+  } finally {
+    savingPath.value = false
+  }
+}
+
 async function loadShortcuts() {
   try {
     const data = await getShortcuts()
@@ -168,6 +207,11 @@ async function saveCurrentLink() {
   }
 }
 
+function exportRag() {
+  if (props.running) return
+  emit('rag-export', { root: outDir.value || '', batch: 50 })
+}
+
 function submit() {
   localError.value = ''
   if (!links.value.trim()) {
@@ -185,7 +229,7 @@ function submit() {
 
   emit('submit', {
     links: links.value,
-    out: 'downloads',
+    out: outDir.value || '',
     formats: formats.value,
     delay: delay.value,
     images: images.value,
@@ -248,7 +292,10 @@ function onPreviewDownload(rows) {
 }
 
 watch(links, scheduleClassify)
-onMounted(loadShortcuts)
+onMounted(() => {
+  loadShortcuts()
+  loadSettings()
+})
 onBeforeUnmount(() => clearTimeout(classifyTimer))
 </script>
 
@@ -303,7 +350,7 @@ onBeforeUnmount(() => clearTimeout(classifyTimer))
         <el-button size="small" :disabled="running" @click="$emit('monitor')">检查更新</el-button>
       </div>
 
-      <div class="action-row">
+      <div class="action-row primary-actions">
         <el-button
           type="primary"
           size="large"
@@ -319,14 +366,25 @@ onBeforeUnmount(() => clearTimeout(classifyTimer))
         </el-button>
       </div>
 
-      <div class="action-row">
+      <div class="action-row secondary-actions">
         <el-button :icon="Link" @click="getBiz">获取公众号 id</el-button>
         <el-button :icon="FolderOpened" :disabled="!finished" @click="$emit('open')">打开目录</el-button>
+        <el-button :disabled="running" @click="exportRag">生成知识库包</el-button>
         <el-button type="danger" plain :disabled="!running" @click="$emit('stop')">停止</el-button>
       </div>
 
       <el-collapse v-model="activePanels" class="settings">
         <el-collapse-item title="导出与下载选项" name="options">
+          <el-form-item label="保存路径">
+            <div class="path-row">
+              <el-input v-model="outDir" placeholder="留空使用默认目录；也可填 D:\微信下载" clearable />
+              <el-button @click="browsePath">浏览…</el-button>
+              <el-button :loading="savingPath" type="primary" plain @click="savePath">保存</el-button>
+              <el-button @click="outDir = defaultOutDir">恢复默认</el-button>
+            </div>
+            <div class="path-hint">默认目录：{{ defaultOutDir || '（未设置）' }}</div>
+          </el-form-item>
+
           <el-form-item label="导出格式">
             <el-checkbox-group v-model="formats">
               <el-checkbox value="html">HTML</el-checkbox>

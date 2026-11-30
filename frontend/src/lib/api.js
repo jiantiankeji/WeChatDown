@@ -34,6 +34,12 @@ export const startTask = (payload) =>
     body: JSON.stringify(payload),
   })
 
+export const ragExport = (payload = {}) =>
+  request('/api/rag-export', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
 export const startMonitor = (payload = {}) =>
   request('/api/monitor', {
     method: 'POST',
@@ -50,6 +56,17 @@ export const openFolder = (path) =>
   })
 
 export const getShortcuts = () => request('/api/shortcuts')
+
+export const getSettings = () => request('/api/settings')
+
+export const pickDirectory = (initial = '') =>
+  request('/api/pick-directory', {
+    method: 'POST',
+    body: JSON.stringify({ initial }),
+  })
+
+export const saveSettings = (payload) =>
+  request('/api/settings', { method: 'POST', body: JSON.stringify(payload) })
 
 export const previewArticles = (biz, offset = 0) =>
   request('/api/preview', {

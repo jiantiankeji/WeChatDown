@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,8 @@ from typing import Any, Iterable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
+
+from . import paths
 
 try:
     import pymysql
@@ -40,7 +43,7 @@ def normalize_title(text: str) -> str:
 
 def _read_local_env() -> dict[str, str]:
     """从项目根 data/db.env 读取数据库配置（KEY=VALUE）。"""
-    path = Path(__file__).resolve().parents[2] / "data" / "db.env"
+    path = paths.DATA_DIR / "db.env"
     values: dict[str, str] = {}
     if path.exists():
         try:
@@ -77,7 +80,149 @@ def connect():
     return pymysql.connect(**db_config())
 
 
-def clean_html(html: str) -> str:
+def _read_env_file(name: str) -> dict[str, str]:
+    """读取项目根 data/<name> 的 KEY=VALUE 配置。"""
+    path = paths.DATA_DIR / name
+    values: dict[str, str] = {}
+    if path.exists():
+        try:
+            for line in path.read_text("utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+        except OSError:
+            pass
+    return values
+
+
+def oss_context():
+    """构造 OSS 上传上下文；未配置密钥时返回 None（退化为保留远程图、丢弃本地图）。"""
+    local = _read_env_file("oss.env")
+    ak = os.environ.get("OSS_ACCESS_KEY_ID") or local.get("OSS_ACCESS_KEY_ID", "")
+    sk = os.environ.get("OSS_ACCESS_KEY_SECRET") or local.get("OSS_ACCESS_KEY_SECRET", "")
+    if not ak or not sk:
+        return None
+    try:
+        import oss2
+    except ImportError:
+        return None
+    endpoint = os.environ.get("OSS_ENDPOINT") or local.get("OSS_ENDPOINT", "https://oss-cn-beijing.aliyuncs.com")
+    bucket_name = os.environ.get("OSS_BUCKET") or local.get("OSS_BUCKET", "sxjczy")
+    prefix = (os.environ.get("OSS_PREFIX") or local.get("OSS_PREFIX", "jczy/news")).strip("/")
+    bucket = oss2.Bucket(oss2.Auth(ak, sk), endpoint, bucket_name)
+    host = endpoint.replace("https://", "").replace("http://", "").rstrip("/")
+    return {"bucket": bucket, "bucket_name": bucket_name, "prefix": prefix,
+            "host": host, "cache": {}}
+
+
+def upload_local_image(path: Path, ctx: dict[str, Any]) -> str:
+    """把本地图片按内容 MD5 上传到 OSS，返回公网 URL；失败返回空串。"""
+    if not ctx:
+        return ""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+    if not data:
+        return ""
+    digest = hashlib.md5(data).hexdigest()
+    ext = path.suffix.lower().lstrip(".") or "jpg"
+    if ext == "jpeg":
+        ext = "jpg"
+    content_type = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif",
+                    "webp": "image/webp", "bmp": "image/bmp"}.get(ext, "image/jpeg")
+    key = f"{ctx['prefix']}/{digest}.{ext}"
+    cache = ctx["cache"]
+    if key not in cache:
+        try:
+            ctx["bucket"].put_object(key, data, headers={
+                "Content-Type": content_type,
+                "x-oss-object-acl": "public-read",
+            })
+        except Exception:
+            return ""
+        cache[key] = True
+    return f"https://{ctx['bucket_name']}.{ctx['host']}/{key}"
+
+
+def upload_remote_image(url: str, ctx: dict[str, Any] | None) -> str:
+    """下载远程图片并转存 OSS，返回新地址；失败返回空串。"""
+    if not ctx:
+        return ""
+    cache = ctx.setdefault("remote_cache", {})
+    if url in cache:
+        return cache[url]
+    result = ""
+    try:
+        import requests
+
+        resp = requests.get(
+            url,
+            timeout=20,
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://mp.weixin.qq.com/"},
+        )
+        resp.raise_for_status()
+        data = resp.content
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if data and ctype.startswith("image/"):
+            ext = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif",
+                   "image/webp": "webp", "image/bmp": "bmp"}.get(ctype, "jpg")
+            digest = hashlib.md5(data).hexdigest()
+            key = f"{ctx['prefix']}/{digest}.{ext}"
+            if key not in ctx["cache"]:
+                ctx["bucket"].put_object(key, data, headers={
+                    "Content-Type": ctype,
+                    "x-oss-object-acl": "public-read",
+                })
+                ctx["cache"][key] = True
+            result = f"https://{ctx['bucket_name']}.{ctx['host']}/{key}"
+    except Exception:
+        result = ""
+    cache[url] = result
+    return result
+
+
+def fix_image_srcs(content: Any, article_dir: Path, ctx: dict[str, Any] | None,
+                   migrate_remote: bool = False) -> None:
+    """把正文图片统一成公网可访问的绝对地址。
+
+    - images/001.jpg 这类本地相对路径：上传 OSS 后替换；
+    - /fileupload/... 站内路径：补学院旧站域名；
+    - 有 data-croporisrc 的：用微信原图兜底；
+    - 其余无法解析的：删除标签，避免前端破图。
+    """
+    for img in content.find_all("img"):
+        src = (img.get("src") or "").strip()
+        if src.startswith(("http://", "https://")):
+            if migrate_remote and ctx:
+                migrated = upload_remote_image(src, ctx)
+                if migrated:
+                    img["src"] = migrated
+            continue
+        if src.startswith("/"):
+            img["src"] = SITE_BASE + src
+            continue
+        if src.startswith("data:"):
+            img.decompose()
+            continue
+        if src:
+            local = (article_dir / src).resolve()
+            url = upload_local_image(local, ctx) if ctx else ""
+            if url:
+                img["src"] = url
+                continue
+        ori = (img.get("data-croporisrc") or "").strip()
+        if ori.startswith("http"):
+            img["src"] = ori.replace("&amp;", "&")
+            continue
+        img.decompose()
+
+
+def clean_html(html: str, article_dir: Path | None = None,
+               upload_ctx: dict[str, Any] | None = None,
+               migrate_remote: bool = False) -> str:
     soup = BeautifulSoup(html, "html.parser")
     content = soup.find(id="js_content")
     if content is None:
@@ -89,6 +234,8 @@ def clean_html(html: str) -> str:
         style = node.get("style") or ""
         if "visibility" in style or "opacity" in style or "display" in style:
             node.attrs.pop("style", None)
+    if article_dir is not None:
+        fix_image_srcs(content, article_dir, upload_ctx, migrate_remote=migrate_remote)
     return str(content)
 
 
@@ -143,13 +290,15 @@ def iter_local_rows(root: Path) -> Iterable[dict[str, Any]]:
 
 def prepare_records(root: Path, online_titles: set[str], limit: Optional[int] = None) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
+    upload_ctx = oss_context()
     for row in iter_local_rows(root):
         title = row.get("title") or ""
         if normalize_title(title) in online_titles:
             continue
         article_dir = root / row["path"]
         html_path = article_dir / "article.html"
-        inner = clean_html(html_path.read_text("utf-8")) if html_path.exists() else ""
+        inner = (clean_html(html_path.read_text("utf-8"), article_dir, upload_ctx)
+                 if html_path.exists() else "")
         date_text = f"{row.get('date', '')} {row.get('time') or '00:00'}:00"
         records.append({
             "title": title,

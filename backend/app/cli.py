@@ -68,7 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="输出布局：rag=年/月/日期-时间 标题；classic=公众号/日期 标题",
     )
     parser.add_argument("--no-index", action="store_true", help="不自动生成 _index 索引")
-    parser.add_argument("--sync-db", action="store_true", help="下载完成后增量同步到 MySQL（读取 data/db.env）")
+    parser.add_argument("--sync-db", action="store_true", help="下载完成后增量同步到 MySQL（读取 backend/data/db.env）")
+    parser.add_argument("--rag-export", action="store_true", help="把下载目录整理成 RAG 知识库上传包（按类目分批）")
+    parser.add_argument("--rag-out", help="RAG 上传包输出目录，默认 <out>/rag_upload")
+    parser.add_argument("--rag-batch", type=int, default=50, help="每个批次目录最多文件数")
+    parser.add_argument("--rag-limit", type=int, default=None, help="只处理前 N 篇（调试用）")
     parser.add_argument("--proxy", help="HTTP(S) 代理，如 http://127.0.0.1:7890")
     parser.add_argument("--retries", type=int, default=2, help="请求失败重试次数")
     parser.add_argument("--timeout", type=float, default=20.0, help="单次请求超时秒数")
@@ -108,7 +112,7 @@ def resolve_credentials(
             return WeChatClient(candidate, timeout=20).verify(biz)
 
         LOG.info("正在扫描微信本地数据目录并验证凭据……")
-        cred = scan_credentials(verifier=_verify, attempts=2, delay=1.0, max_verify=6)
+        cred = scan_credentials(verifier=_verify, attempts=2, delay=1.0, max_verify=12)
         if cred and cred.complete():
             return cred
         LOG.warning("扫描到的候选凭据均未通过验证，退回使用最新候选（可能仍会失败）")
@@ -328,6 +332,22 @@ def _run(args: argparse.Namespace) -> int:
 
     config.STOP_EVENT.clear()
     out_dir = Path(args.out).expanduser().resolve()
+
+    if args.rag_export:
+        from . import rag_export
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        setup_logging(args.verbose, out_dir / "wechat_dl.log")
+        target = Path(args.rag_out).expanduser().resolve() if args.rag_out else out_dir / "rag_upload"
+        result = rag_export.export_rag(
+            out_dir, target, batch_size=max(1, args.rag_batch), limit=args.rag_limit
+        )
+        LOG.info("RAG 上传包已生成：%s", target)
+        LOG.info("文章 %s 篇，跳过低价值 %s 篇，批次 %s 个",
+                 result["total"], result["skipped_low_value"], result["batches"])
+        import json as _json
+        print(_json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.scan_only:
         setup_logging(args.verbose)
     else:

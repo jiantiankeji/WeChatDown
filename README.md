@@ -6,7 +6,7 @@
 ## 功能
 
 - 从文章链接 / 公众号主页链接提取 `__biz`
-- 自动扫描微信本地数据目录提取 `uin` / `key` / `pass_ticket`，也可手动传入
+- 自动扫描微信本地数据目录提取 `uin` / `key` / `pass_ticket`（优先微信 4.x `radium` 浏览记录：History / Favicons / Cache，兼容 3.x 与 macOS），也可手动传入
 - 分页拉取历史消息（`profile_ext?action=getmsg`，每页 10 篇，`next_offset` 续页）
 - 筛选：标题关键词、仅原创、发布时间区间、最低阅读量
 - 下载正文与图片，导出 Markdown / HTML / TXT / **PDF**
@@ -67,9 +67,11 @@ python -m pip install -r backend/requirements.txt
 │   ├── build_exe.py             # 可选 PyInstaller 打包
 │   ├── install_sync_task.ps1    # 安装每日同步计划任务
 │   └── install_monitor_task.ps1 # 安装公众号更新监测任务
-├── data/
-│   ├── shortcuts.json           # 快捷列表（首次启动自动生成默认项）
-│   └── db.env                   # 本地数据库凭据（已 gitignore）
+├── backend/
+│   └── data/                    # 本地配置目录（已 gitignore）
+│       ├── shortcuts.json       # 快捷列表（首次启动自动生成默认项）
+│       ├── db.env               # 数据库凭据
+│       └── oss.env              # OSS 凭据
 └── .gitignore
 ```
 
@@ -215,7 +217,7 @@ python -m backend.app.tools organize --root "D:/path/to/公众号数据" --repai
 
 下载或整理后的文章可以增量写入 `jzyh.toolbox_news`。
 
-先配置 `data/db.env`（已加入 `.gitignore`，不会提交）：
+先配置 `backend/data/db.env`（已加入 `.gitignore`，不会提交）：
 
 ```ini
 JZYH_DB_HOST=182.92.125.235
@@ -266,7 +268,7 @@ python -m backend.app.tools fix-hidden --root "C:/Users/Administrator/Desktop/�
 
 ## 监测公众号更新
 
-监测 `data/shortcuts.json` 中的公众号（需有 `biz`），发现本地未下载的文章会：
+监测 `backend/data/shortcuts.json` 中的公众号（需有 `biz`），发现本地未下载的文章会：
 
 1. 按 RAG 结构下载到本地知识库
 2. 重建 `_index` 索引
@@ -364,7 +366,7 @@ downloads/
 | `--no-date-prefix` | 文件夹名不加日期前缀 |
 | `--layout` | `rag`（默认，年/月/日期-时间 标题）或 `classic`（公众号/日期 标题） |
 | `--no-index` | 不自动生成 `_index` 语料索引 |
-| `--sync-db` | 下载完成后增量同步到 MySQL（读取 `data/db.env`） |
+| `--sync-db` | 下载完成后增量同步到 MySQL（读取 `backend/data/db.env`） |
 | `--proxy` | HTTP(S) 代理，如 `http://127.0.0.1:7890` |
 | `--retries` | 请求失败重试次数，默认 2 |
 | `--delay` / `--page-delay` | 篇间/页间等待秒数，默认 3 / 5 |

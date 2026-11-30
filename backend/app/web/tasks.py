@@ -13,7 +13,7 @@ from typing import Any
 
 from pathlib import Path
 
-from .. import cli, config, monitor
+from .. import cli, config, monitor, paths
 from ..client import WeChatClient
 from ..credentials import load_manual, scan_credentials
 from ..utils import clean_filename
@@ -48,10 +48,15 @@ def masked(value: str, keep: int = 3) -> str:
     return value[:keep] + "*" * 6 + value[-keep:]
 
 
-def read_credentials(force: bool = False) -> dict:
+def read_credentials(force: bool = False, wait_seconds: float = 0.0) -> dict:
     now = time.time()
     cached = CREDS_CACHE.get("value")
-    if cached is not None and not force and now - float(CREDS_CACHE["at"]) < 30:
+    if (
+        cached is not None
+        and not force
+        and wait_seconds <= 0
+        and now - float(CREDS_CACHE["at"]) < 30
+    ):
         return cached  # type: ignore[return-value]
 
     manual = load_manual()
@@ -69,7 +74,7 @@ def read_credentials(force: bool = False) -> dict:
         return payload
 
     try:
-        cred = scan_credentials()
+        cred = scan_credentials(wait_seconds=max(0.0, float(wait_seconds or 0.0)))
     except Exception as exc:  # 扫描失败不应影响页面
         payload = {"found": False, "error": str(exc)}
     else:
@@ -112,7 +117,7 @@ def build_argv(payload: dict) -> list[str]:
     biz = str(payload.get("biz") or "").strip()
     if not links and not biz:
         raise ValueError("请先粘贴至少一个链接，或指定公众号 __biz")
-    out = str(payload.get("out") or "downloads").strip() or "downloads"
+    out = str(payload.get("out") or "").strip() or str(paths.download_dir())
     formats = payload.get("formats") or ["md"]
     allowed = {"md", "html", "txt", "pdf"}
     formats = [fmt for fmt in formats if fmt in allowed]
@@ -190,7 +195,7 @@ def preview_articles(biz: str, offset: int = 0) -> dict:
         def _verify(candidate: config.Credentials) -> bool:
             return WeChatClient(candidate, timeout=20).verify(biz)
 
-        cred = scan_credentials(verifier=_verify, attempts=2, delay=1.0, max_verify=6)
+        cred = scan_credentials(verifier=_verify, attempts=2, delay=1.0, max_verify=12)
         verified = cred is not None
     if not cred or not cred.complete():
         raise RuntimeError(
@@ -405,4 +410,69 @@ def start_monitor_task(payload: dict) -> str:
     thread = threading.Thread(target=worker, name=f"monitor-{task_id}", daemon=True)
     task["thread"] = thread
     thread.start()
+    return task_id
+
+
+def start_rag_export(payload: dict) -> str:
+    """后台整理 RAG 上传包。"""
+    root = Path(str(payload.get("root") or paths.download_dir()))
+    out = Path(str(payload.get("out") or (root / "rag_upload")))
+    try:
+        batch = max(1, min(200, int(payload.get("batch") or 50)))
+    except (TypeError, ValueError):
+        batch = 50
+    limit = payload.get("limit")
+    try:
+        limit = int(limit) if limit else None
+    except (TypeError, ValueError):
+        limit = None
+
+    task_id = uuid.uuid4().hex[:12]
+    sink: queue.Queue = queue.Queue()
+    task = {
+        "id": task_id,
+        "queue": sink,
+        "status": "running",
+        "code": None,
+        "started": time.time(),
+        "finished": None,
+        "argv": ["--rag-export"],
+        "out": str(out),
+    }
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+
+    def worker() -> None:
+        handler = QueueLogHandler(sink)
+        handler.setFormatter(
+            logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%H:%M:%S")
+        )
+        config.LOG.addHandler(handler)
+        config.LOG.setLevel(logging.INFO)
+        status = "failed"
+        try:
+            from ..rag_export import export_rag
+
+            config.LOG.info("开始整理 RAG 上传包：%s", root)
+            result = export_rag(root, out, batch_size=batch, limit=limit)
+            config.LOG.info(
+                "完成：%s 篇，跳过 %s 篇，%s 个批次",
+                result["total"], result["skipped_low_value"], result["batches"],
+            )
+            sink.put({"type": "result", "result": result,
+                      "time": time.strftime("%H:%M:%S")})
+            status = "done"
+        except Exception as exc:  # noqa: BLE001
+            sink.put({"type": "log", "level": "ERROR", "message": f"整理失败：{exc}",
+                      "time": time.strftime("%H:%M:%S")})
+        finally:
+            try:
+                config.LOG.removeHandler(handler)
+            except Exception:
+                pass
+            task.update(status=status, code=0 if status == "done" else 1, finished=time.time())
+            sink.put({"type": "status", "status": status, "code": task["code"],
+                      "stats": {}, "elapsed": round(float(task["finished"]) - float(task["started"]), 1)})
+
+    threading.Thread(target=worker, name="rag-export", daemon=True).start()
     return task_id

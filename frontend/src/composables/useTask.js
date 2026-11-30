@@ -72,6 +72,10 @@ export function useTask() {
     return run(api.startMonitor, payload)
   }
 
+  async function startRagExport(payload = {}) {
+    return run(api.ragExport, payload)
+  }
+
   async function run(request, payload) {
     error.value = ''
     reset()
@@ -143,6 +147,7 @@ export function useTask() {
     monitorNew,
     start,
     startMonitor,
+    startRagExport,
     stop,
     clearLogs,
   }

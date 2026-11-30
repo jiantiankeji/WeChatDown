@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from . import paths
+
 import argparse
 import json
 import time
@@ -27,7 +29,7 @@ DEFAULT_ROOT = Path.home() / "Desktop" / "晋城职业技术学院知识库"
 
 
 def load_shortcuts() -> list[dict[str, Any]]:
-    path = Path(__file__).resolve().parents[2] / "data" / "shortcuts.json"
+    path = paths.DATA_DIR / "shortcuts.json"
     if not path.exists():
         return []
     try:
