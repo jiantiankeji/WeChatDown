@@ -93,6 +93,8 @@ scripts\build.bat --no-config
 
 产物位于 `dist-release`。分发版默认不复制本机配置；首次启动时会创建数据目录。若要在可信的本机环境中保留已有配置，可在确认配置内容后运行 `scripts\build.bat`。
 
+应用图标由 `assets/app.ico` 提供（包含 16–256px 多尺寸），`scripts/build.py` 打包时会自动嵌入 exe；替换图标后重新打包即可生效。
+
 ## 项目结构
 
 ```text
