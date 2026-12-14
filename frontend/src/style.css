@@ -912,7 +912,7 @@ html.dark .el-button--primary:not(.is-plain) {
 .download-checks .el-checkbox__label { font-size: 11px; }
 .advanced-settings { margin-top: 8px; }
 .advanced-settings .el-input-number { width: 100%; }
-.download-actions { display: flex; gap: 7px; margin-top: 12px; }
+.download-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
 .download-actions .el-button { min-height: 38px; margin: 0; }
 .download-actions .el-button--primary { flex: 1; font-weight: 600; }
 .download-footnote { margin: 8px 0 0; color: var(--muted); font-size: 9.5px; line-height: 1.6; }
@@ -930,6 +930,24 @@ html.dark .el-button--primary:not(.is-plain) {
 .integration-grid .el-input-number { width: 100%; }
 .integration-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--line); }
 .integration-state { margin-right: auto; color: var(--muted); font-size: 10.5px; }
+.integration-resync {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.integration-resync-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.integration-resync-copy strong { color: var(--ink); font-size: 12px; font-weight: 600; }
+.integration-resync-copy span { color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+.integration-resync .el-button { flex: none; margin: 0; }
+.rag-export-dialog .integration-form .el-form-item { margin-bottom: 14px; }
+.rag-out-row { display: flex; gap: 8px; width: 100%; }
+.rag-out-row .el-input { flex: 1; min-width: 0; }
+.rag-export-hint { margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.7; }
 .secret-clears { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 
 /* Alert & tag polish */
@@ -1001,6 +1019,8 @@ html.dark .el-button--primary:not(.is-plain) {
   .integration-actions { flex-wrap: wrap; }
   .integration-state { width: 100%; margin-bottom: 3px; }
   .integration-actions .el-button { flex: 1; margin-left: 0; }
+  .integration-resync { align-items: stretch; flex-direction: column; }
+  .integration-resync .el-button { width: 100%; }
   .el-dialog { width: calc(100vw - 24px) !important; margin-top: 5vh !important; }
   .el-dialog__body { padding: 14px; }
 }

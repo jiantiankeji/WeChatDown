@@ -5,6 +5,7 @@ import { Tickets } from '@element-plus/icons-vue'
 const props = defineProps({
   status: { type: String, default: 'idle' },
   statusText: { type: String, default: '待开始' },
+  taskKind: { type: String, default: 'download' },
   running: { type: Boolean, default: false },
   logs: { type: Array, default: () => [] },
   stats: { type: Object, required: true },
@@ -73,10 +74,18 @@ async function copyPath() {
     </template>
 
     <div class="stat-row">
-      <span class="ok"><small>成功</small><b>{{ stats.ok }}</b></span>
-      <span><small>匹配</small><b>{{ stats.planned }}</b></span>
-      <span><small>跳过</small><b>{{ stats.skipped }}</b></span>
-      <span :class="{ failed: stats.failed > 0 }"><small>失败</small><b>{{ stats.failed }}</b></span>
+      <template v-if="taskKind === 'rag_export'">
+        <span class="ok"><small>文章</small><b>{{ stats.ok }}</b></span>
+        <span><small>批次</small><b>{{ stats.planned }}</b></span>
+        <span><small>跳过</small><b>{{ stats.skipped }}</b></span>
+        <span :class="{ failed: stats.failed > 0 }"><small>失败</small><b>{{ stats.failed }}</b></span>
+      </template>
+      <template v-else>
+        <span class="ok"><small>成功</small><b>{{ stats.ok }}</b></span>
+        <span><small>匹配</small><b>{{ stats.planned }}</b></span>
+        <span><small>跳过</small><b>{{ stats.skipped }}</b></span>
+        <span :class="{ failed: stats.failed > 0 }"><small>失败</small><b>{{ stats.failed }}</b></span>
+      </template>
     </div>
 
     <el-progress
@@ -106,7 +115,7 @@ async function copyPath() {
       <p v-if="!filteredLogs.length" class="log-empty">
         <span class="log-empty-icon" aria-hidden="true"><Tickets /></span>
         <strong>{{ logs.length ? '当前筛选下没有日志' : '暂无任务日志' }}</strong>
-        <small>{{ logs.length ? '切换到「全部」查看其他级别的日志。' : '解析公众号并开始下载后，这里会实时显示进度、警告与错误。' }}</small>
+        <small>{{ logs.length ? '切换到「全部」查看其他级别的日志。' : taskKind === 'rag_export' ? '生成知识库包后，这里会实时显示整理进度、批次与错误。' : '解析公众号并开始下载后，这里会实时显示进度、警告与错误。' }}</small>
       </p>
       <div
         v-for="(item, index) in filteredLogs"

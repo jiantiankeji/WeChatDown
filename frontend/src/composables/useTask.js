@@ -11,6 +11,7 @@ const STATUS_TEXT = {
 
 export function useTask() {
   const status = ref('idle')
+  const kind = ref('download')
   const running = ref(false)
   const finished = ref(false)
   const elapsed = ref(null)
@@ -18,8 +19,13 @@ export function useTask() {
   const logs = ref([])
   const error = ref('')
   const monitorNew = ref(0)
+  const result = ref(null)
 
-  const statusText = computed(() => STATUS_TEXT[status.value] || '待开始')
+  const statusText = computed(() => {
+    if (status.value === 'running' && kind.value === 'sync_db') return '同步中'
+    if (status.value === 'running' && kind.value === 'rag_export') return '生成中'
+    return STATUS_TEXT[status.value] || '待开始'
+  })
   const processed = computed(
     () => stats.ok + stats.skipped + stats.failed + stats.planned,
   )
@@ -41,6 +47,7 @@ export function useTask() {
 
   function reset() {
     logs.value = []
+    result.value = null
     Object.assign(stats, { ok: 0, skipped: 0, failed: 0, planned: 0 })
     elapsed.value = null
   }
@@ -50,6 +57,9 @@ export function useTask() {
     finished.value = true
     status.value = item.status || 'done'
     if (item.stats) Object.assign(stats, item.stats)
+    if (item.status === 'failed' && kind.value === 'rag_export' && !stats.failed) {
+      stats.failed = 1
+    }
     if (item.elapsed != null) {
       elapsed.value = item.elapsed
     } else if (startedAt) {
@@ -65,14 +75,22 @@ export function useTask() {
   }
 
   async function start(payload) {
+    kind.value = 'download'
     return run(api.startTask, payload)
   }
 
+  async function startSyncDb(payload = {}) {
+    kind.value = 'sync_db'
+    return run(api.startSyncDb, payload)
+  }
+
   async function startMonitor(payload = {}) {
+    kind.value = 'monitor'
     return run(api.startMonitor, payload)
   }
 
   async function startRagExport(payload = {}) {
+    kind.value = 'rag_export'
     return run(api.ragExport, payload)
   }
 
@@ -101,6 +119,24 @@ export function useTask() {
   }
 
   function handleEvent(item) {
+    if (item.type === 'result') {
+      const data = item.result || null
+      result.value = data
+      if (data && kind.value === 'rag_export') {
+        Object.assign(stats, {
+          ok: Number(data.total) || 0,
+          planned: Number(data.batches) || 0,
+          skipped: Number(data.skipped_low_value) || 0,
+          failed: 0,
+        })
+        pushLog({
+          time: item.time || nowTime(),
+          level: 'INFO',
+          message: `知识库包已生成：${data.total || 0} 篇，${data.batches || 0} 个批次，输出到 ${data.out || ''}`,
+        })
+      }
+      return
+    }
     if (item.type === 'monitor_result') {
       monitorNew.value = item.new || 0
       pushLog({
@@ -144,6 +180,7 @@ export function useTask() {
 
   return {
     status,
+    kind,
     statusText,
     running,
     finished,
@@ -153,7 +190,9 @@ export function useTask() {
     logs,
     error,
     monitorNew,
+    result,
     start,
+    startSyncDb,
     startMonitor,
     startRagExport,
     stop,

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { Download, FolderOpened } from '@element-plus/icons-vue'
+import { Box, Download, FolderOpened } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getArticleContent, getSettings, pickDirectory, saveSettings } from '../lib/api'
 
@@ -8,13 +8,18 @@ const props = defineProps({
   selected: { type: Array, default: () => [] },
   active: { type: Object, default: null },
   running: { type: Boolean, default: false },
+  taskKind: { type: String, default: 'download' },
   finished: { type: Boolean, default: false },
   error: { type: String, default: '' },
 })
-const emit = defineEmits(['submit', 'stop', 'open'])
+const emit = defineEmits(['submit', 'sync-db', 'rag-export', 'stop', 'open'])
 const formats = ref(['md', 'pdf'])
 const outDir = ref('')
 const defaultOutDir = ref('')
+const ragDialogOpen = ref(false)
+const ragBatch = ref(50)
+const ragLimit = ref(0)
+const ragOutDir = ref('')
 const datePrefix = ref(true)
 const images = ref(true)
 const media = ref(false)
@@ -29,6 +34,10 @@ const articleHtml = ref('')
 const articleLoading = ref(false)
 const articlePreviewError = ref('')
 const canDownload = computed(() => props.selected.length > 0 && !props.running && formats.value.length > 0)
+const ragRoot = computed(() => (outDir.value || defaultOutDir.value || '').trim())
+const ragDefaultOut = computed(() =>
+  ragRoot.value ? `${ragRoot.value.replace(/[\\/]+$/, '')}/rag_upload` : '归档目录/rag_upload',
+)
 
 onMounted(async () => {
   try {
@@ -91,6 +100,31 @@ function submit() {
     retries: retries.value,
     single: false,
   })
+}
+
+function openRagDialog() {
+  if (props.running) return
+  ragDialogOpen.value = true
+}
+
+async function browseRagOutDir() {
+  try {
+    const result = await pickDirectory(ragOutDir.value || ragRoot.value || '')
+    if (result.path) ragOutDir.value = result.path
+  } catch (exc) {
+    ElMessage.error(exc.message || '打开目录选择器失败')
+  }
+}
+
+function submitRagExport() {
+  if (props.running) return
+  emit('rag-export', {
+    root: ragRoot.value,
+    out: ragOutDir.value.trim(),
+    batch: ragBatch.value || 50,
+    limit: Number(ragLimit.value) > 0 ? Number(ragLimit.value) : null,
+  })
+  ragDialogOpen.value = false
 }
 </script>
 
@@ -194,12 +228,73 @@ function submit() {
 
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="flow-alert" />
     <div class="download-actions">
-      <el-button v-if="running" type="danger" plain @click="emit('stop')">停止下载</el-button>
-      <el-button v-else type="primary" :icon="Download" :disabled="!canDownload" @click="submit">
-        {{ selected.length ? `下载所选 ${selected.length} 篇` : '先选择文章' }}
-      </el-button>
-      <el-button v-if="finished" :icon="FolderOpened" @click="emit('open')">打开目录</el-button>
+      <template v-if="running">
+        <el-button v-if="taskKind === 'sync_db'" type="primary" loading disabled>
+          正在同步数据库…
+        </el-button>
+        <el-button v-else-if="taskKind === 'rag_export'" type="primary" loading disabled>
+          正在生成知识库包…
+        </el-button>
+        <el-button v-else type="danger" plain @click="emit('stop')">停止下载</el-button>
+      </template>
+      <template v-else>
+        <el-button type="primary" :icon="Download" :disabled="!canDownload" @click="submit">
+          {{ selected.length ? `下载所选 ${selected.length} 篇` : '先选择文章' }}
+        </el-button>
+        <el-button
+          title="只把本地已下载的文章补录到 MySQL，不会重新下载文章"
+          @click="emit('sync-db')"
+        >
+          仅同步到数据库
+        </el-button>
+        <el-button
+          :icon="Box"
+          title="把本地已归档文章整理成可上传知识库的分批 Markdown 包，不会重新下载文章"
+          @click="openRagDialog"
+        >
+          生成知识库包
+        </el-button>
+      </template>
+      <el-button v-if="finished && !running" :icon="FolderOpened" @click="emit('open')">打开目录</el-button>
     </div>
-    <p class="download-footnote">单篇与多篇都会按当前配置创建同一种下载任务。</p>
+    <p class="download-footnote">单篇与多篇都会按当前配置创建同一种下载任务；“仅同步到数据库”和“生成知识库包”只处理本地已归档内容，不会重新下载文章。</p>
   </el-card>
+
+  <el-dialog
+    v-model="ragDialogOpen"
+    title="生成知识库包"
+    width="560px"
+    append-to-body
+    :close-on-click-modal="false"
+  >
+    <div class="rag-export-dialog">
+      <p class="integration-intro">
+        把本地已归档文章按类目整理成可上传百炼等知识库的分批 Markdown 包，并生成分类清单与 README。只读取本地归档，不请求微信接口，也不会重新下载文章。
+      </p>
+      <el-form label-position="top" class="integration-form">
+        <el-form-item label="来源归档目录">
+          <el-input :model-value="ragRoot" readonly placeholder="使用应用默认归档目录" />
+        </el-form-item>
+        <div class="integration-grid">
+          <el-form-item label="每批文章数">
+            <el-input-number v-model="ragBatch" :min="1" :max="200" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="最多处理篇数（0 为全部）">
+            <el-input-number v-model="ragLimit" :min="0" :max="100000" controls-position="right" />
+          </el-form-item>
+        </div>
+        <el-form-item label="输出目录（可选）">
+          <div class="rag-out-row">
+            <el-input v-model="ragOutDir" :placeholder="`留空输出到：${ragDefaultOut}`" clearable />
+            <el-button :icon="FolderOpened" title="选择输出目录" @click="browseRagOutDir" />
+          </div>
+        </el-form-item>
+      </el-form>
+      <p class="rag-export-hint">图片会使用已上传的 OSS 地址；未配置 OSS 时本地图片不会包含在知识库包中。生成过程可在运行日志中查看。</p>
+    </div>
+    <template #footer>
+      <el-button @click="ragDialogOpen = false">取消</el-button>
+      <el-button type="primary" :icon="Box" :disabled="running" @click="submitRagExport">开始生成</el-button>
+    </template>
+  </el-dialog>
 </template>

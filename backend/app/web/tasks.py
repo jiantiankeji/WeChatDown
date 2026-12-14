@@ -16,10 +16,12 @@ from pathlib import Path
 from .. import cli, config, monitor, paths
 from ..client import WeChatClient
 from ..credentials import MAX_CANDIDATES, list_credential_candidates, load_manual, scan_credentials
+from ..integrations import mysql_sync
 from ..utils import clean_filename
 
 TASKS: dict[str, dict] = {}
 TASKS_LOCK = threading.Lock()
+SYNC_DB_LOCK = threading.Lock()
 CREDS_CACHE: dict[str, object] = {"value": None, "at": 0.0}
 VERIFIED_CREDENTIALS: dict[str, tuple[config.Credentials, float]] = {}
 VERIFIED_CREDENTIALS_LOCK = threading.Lock()
@@ -557,6 +559,117 @@ def start_monitor_task(payload: dict) -> str:
     thread = threading.Thread(target=worker, name=f"monitor-{task_id}", daemon=True)
     task["thread"] = thread
     thread.start()
+    return task_id
+
+
+def start_sync_db_task(payload: dict | None = None) -> str:
+    """仅把本地已下载文章补录到 MySQL，不发起任何文章下载。"""
+    payload = payload if isinstance(payload, dict) else {}
+    raw_root = str(payload.get("root") or "").strip()
+    root = Path(raw_root).expanduser() if raw_root else paths.download_dir()
+    if not root.is_absolute():
+        root = paths.APP_HOME / root
+    root = root.resolve()
+    index = root / "_index" / "articles.jsonl"
+    if not index.exists():
+        raise ValueError(
+            f"本地下载目录缺少索引文件：{index}。请先下载文章，或检查输出目录。"
+        )
+    if not SYNC_DB_LOCK.acquire(blocking=False):
+        raise ValueError("已有数据库同步任务正在运行，请等待完成后再试。")
+
+    task_id = uuid.uuid4().hex[:12]
+    sink: queue.Queue = queue.Queue()
+    task = {
+        "id": task_id,
+        "queue": sink,
+        "status": "running",
+        "code": None,
+        "started": time.time(),
+        "finished": None,
+        "kind": "sync_db",
+        "root": str(root),
+    }
+    with TASKS_LOCK:
+        TASKS[task_id] = task
+
+    def worker() -> None:
+        handler = QueueLogHandler(sink)
+        handler.setFormatter(
+            logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%H:%M:%S")
+        )
+        config.LOG.addHandler(handler)
+        config.LOG.setLevel(logging.INFO)
+        status = "failed"
+        code = 1
+        stats = {"ok": 0, "skipped": 0, "failed": 0, "planned": 0}
+        try:
+            config.LOG.info("开始仅同步数据库：%s", root)
+            config.LOG.info("只读取本地已下载文章并写入 MySQL，不会重新下载文章")
+            result = mysql_sync.sync(root, apply=True)
+            missing = int(result.get("missing") or 0)
+            fixed = int(result.get("covers_fixed") or 0)
+            inserted = missing if result.get("applied") else 0
+            local_total = result.get("local_total")
+            skipped = (
+                max(0, int(local_total) - missing)
+                if local_total is not None
+                else int(result.get("before") or 0)
+            )
+            stats = {
+                "ok": inserted,
+                "skipped": skipped,
+                "failed": 0,
+                "planned": missing,
+            }
+            if missing or fixed:
+                config.LOG.info(
+                    "数据库同步完成：本地 %s 篇，待补录 %s 篇，已新增 %s 篇，修复异常封面 %s 篇，"
+                    "线上共 %s 条（最大 ID %s）",
+                    local_total if local_total is not None else "-",
+                    missing, inserted, fixed, result.get("after"), result.get("max_id"),
+                )
+            else:
+                config.LOG.info(
+                    "数据库同步完成：本地文章均已在线，无需补录（线上共 %s 条）",
+                    result.get("after"),
+                )
+            sink.put({
+                "type": "sync_result",
+                **result,
+                "time": time.strftime("%H:%M:%S"),
+            })
+            status = "done"
+            code = 0
+        except Exception as exc:  # noqa: BLE001
+            stats["failed"] = 1
+            config.LOG.error("数据库同步失败：%s", exc)
+        finally:
+            try:
+                config.LOG.removeHandler(handler)
+            except Exception:  # noqa: BLE001
+                pass
+            task.update(status=status, code=code, finished=time.time())
+            sink.put({
+                "type": "status",
+                "status": status,
+                "code": code,
+                "stats": stats,
+                "elapsed": round(float(task["finished"]) - float(task["started"]), 1),
+            })
+            if SYNC_DB_LOCK.locked():
+                SYNC_DB_LOCK.release()
+
+    try:
+        thread = threading.Thread(target=worker, name=f"sync-db-{task_id}", daemon=True)
+        task["thread"] = thread
+        thread.start()
+    except Exception:
+        with TASKS_LOCK:
+            TASKS.pop(task_id, None)
+        if SYNC_DB_LOCK.locked():
+            SYNC_DB_LOCK.release()
+        raise
     return task_id
 
 

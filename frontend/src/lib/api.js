@@ -52,6 +52,13 @@ export const startMonitor = (payload = {}) =>
     body: JSON.stringify(payload),
   })
 
+/** 仅把本地已下载文章补录到数据库，不触发下载。 */
+export const startSyncDb = (payload = {}) =>
+  request('/api/sync-db', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
 export const stopTask = (taskId) =>
   request(`/api/stop/${taskId}`, { method: 'POST' })
 

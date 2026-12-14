@@ -35,6 +35,7 @@ from .tasks import (
     start_credential_refresh,
     start_monitor_task,
     start_rag_export,
+    start_sync_db_task,
     start_task,
 )
 
@@ -441,6 +442,19 @@ npm run build</pre>
         if route == "/api/credentials/refresh":
             payload = self._read_json()
             task_id = start_credential_refresh(str(payload.get("biz") or ""))
+            self._send_json({"task_id": task_id})
+            return
+
+        if route == "/api/sync-db":
+            payload = self._read_json()
+            try:
+                task_id = start_sync_db_task(payload)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"error": f"无法启动数据库同步：{exc}"}, 500)
+                return
             self._send_json({"task_id": task_id})
             return
 

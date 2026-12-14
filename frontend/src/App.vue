@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Key, Moon, Refresh, Setting, Sunny } from '@element-plus/icons-vue'
 import CredentialDialog from './components/CredentialDialog.vue'
 import DownloadPanel from './components/DownloadPanel.vue'
@@ -22,6 +22,7 @@ const activeArticle = ref(null)
 
 const {
   status,
+  kind: taskKind,
   statusText,
   running,
   finished,
@@ -29,7 +30,10 @@ const {
   stats,
   logs,
   error,
+  result,
   start,
+  startSyncDb,
+  startRagExport,
   stop,
   clearLogs,
   appendLog,
@@ -105,6 +109,28 @@ function onSubmit(payload) {
   outDir.value = payload.out || 'downloads'
   start(payload)
 }
+
+function onSyncDb() {
+  uiError.value = ''
+  integrationSettingsOpen.value = false
+  startSyncDb({})
+}
+
+function onRagExport(payload) {
+  uiError.value = ''
+  if (payload?.out) {
+    outDir.value = payload.out
+  } else if (payload?.root) {
+    outDir.value = `${String(payload.root).replace(/[\\/]+$/, '')}/rag_upload`
+  }
+  startRagExport(payload)
+}
+
+watch(result, (value) => {
+  if (taskKind.value === 'rag_export' && value?.out) {
+    outDir.value = value.out
+  }
+})
 
 async function onOpen() {
   uiError.value = ''
@@ -205,9 +231,12 @@ onBeforeUnmount(() => {
         :selected="selectedArticles"
         :active="activeArticle"
         :running="running"
+        :task-kind="taskKind"
         :finished="finished"
         :error="error || uiError"
         @submit="onSubmit"
+        @sync-db="onSyncDb"
+        @rag-export="onRagExport"
         @stop="stop"
         @open="onOpen"
       />
@@ -215,6 +244,7 @@ onBeforeUnmount(() => {
       <LogPanel
         :status="status"
         :status-text="statusText"
+        :task-kind="taskKind"
         :running="running"
         :logs="logs"
         :stats="stats"
@@ -232,7 +262,9 @@ onBeforeUnmount(() => {
     />
     <IntegrationSettingsDialog
       :visible="integrationSettingsOpen"
+      :busy="running"
       @close="integrationSettingsOpen = false"
+      @resync="onSyncDb"
     />
   </div>
 </template>

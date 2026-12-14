@@ -3,11 +3,15 @@ import { reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getIntegrationSettings, saveIntegrationSettings, testIntegration } from '../lib/api'
 
-const props = defineProps({ visible: { type: Boolean, default: false } })
-const emit = defineEmits(['close'])
+const props = defineProps({
+  visible: { type: Boolean, default: false },
+  busy: { type: Boolean, default: false },
+})
+const emit = defineEmits(['close', 'resync'])
 
 const loading = ref(false)
 const saving = ref(false)
+const resyncing = ref(false)
 const testing = ref('')
 const activeTab = ref('database')
 const database = reactive({
@@ -66,6 +70,35 @@ async function test(kind) {
   }
 }
 
+async function resyncDatabase() {
+  if (props.busy) {
+    ElMessage.warning('当前有任务正在运行，请等待任务结束后再同步')
+    return
+  }
+  resyncing.value = true
+  try {
+    // 先保存当前表单，保证刚重新输入的数据库密码立即用于这次同步。
+    const data = await saveIntegrationSettings({
+      database: { ...database },
+      oss: { ...oss },
+    })
+    Object.assign(database, data.database || {}, { password: '', clear_password: false })
+    Object.assign(oss, data.oss || {}, {
+      access_key_id: '', access_key_secret: '', clear_access_key: false, clear_secret: false,
+    })
+    if (!data.database?.password_configured) {
+      ElMessage.warning('请先填写并保存数据库密码，再重新同步')
+      return
+    }
+    ElMessage.success('已开始仅同步数据库（不会重新下载文章）')
+    emit('resync')
+  } catch (error) {
+    ElMessage.error(error.message || '无法启动数据库同步')
+  } finally {
+    resyncing.value = false
+  }
+}
+
 watch(
   () => props.visible,
   (visible) => { if (visible) load() },
@@ -119,6 +152,21 @@ watch(
             </span>
             <el-button :loading="testing === 'database'" @click="test('database')">测试连接</el-button>
             <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
+          </div>
+          <div class="integration-resync">
+            <div class="integration-resync-copy">
+              <strong>数据库重新同步</strong>
+              <span>只把本地已下载的文章补录到 MySQL，不会重新下载文章。修改密码后可直接点右侧按钮，先保存当前连接再同步。</span>
+            </div>
+            <el-button
+              type="success"
+              plain
+              :loading="resyncing"
+              :disabled="busy || saving || resyncing"
+              @click="resyncDatabase"
+            >
+              仅同步到数据库（不下载）
+            </el-button>
           </div>
         </el-tab-pane>
 

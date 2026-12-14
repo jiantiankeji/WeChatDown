@@ -51,8 +51,14 @@ def cmd_sync(args: argparse.Namespace) -> int:
     print(f"待补录：{result['missing']} 篇")
     for sample in result["samples"]:
         print(f"  {sample['date']} | {sample['title']}")
+    if result.get("cover_updates"):
+        print(f"待修复异常封面：{result['cover_updates']} 篇")
+        for sample in result.get("cover_samples", []):
+            print(f"  #{sample['id']} {sample['title'][:32]} -> {sample['cover']}")
     if result["applied"]:
         print(f"已写入。线上现有：{result['after']} 条，最大 ID：{result['max_id']}")
+        if result.get("covers_fixed"):
+            print(f"已修复异常封面：{result['covers_fixed']} 篇")
     else:
         print("预览完成；加 --apply 实际写入。")
     return 0
