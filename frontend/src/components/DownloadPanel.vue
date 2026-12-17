@@ -1,18 +1,24 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
-import { Box, Download, FolderOpened } from '@element-plus/icons-vue'
+import { computed, onMounted, ref } from 'vue'
+import { ArrowRight, Box, Check, Download, Folder, FolderOpened, Operation, Setting } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { getArticleContent, getSettings, pickDirectory, saveSettings } from '../lib/api'
+import { getSettings, pickDirectory, saveSettings, exportSelected } from '../lib/api'
+import ToolsDialog from './ToolsDialog.vue'
 
 const props = defineProps({
+  source: Object,
   selected: { type: Array, default: () => [] },
-  active: { type: Object, default: null },
   running: { type: Boolean, default: false },
   taskKind: { type: String, default: 'download' },
   finished: { type: Boolean, default: false },
   error: { type: String, default: '' },
 })
-const emit = defineEmits(['submit', 'sync-db', 'rag-export', 'stop', 'open'])
+const emit = defineEmits(['submit', 'sync-db', 'rag-export', 'stop', 'open', 'tool'])
+const toolsOpen = ref(false)
+const minRead = ref(0)
+const layout = ref('rag')
+const timeout = ref(30)
+const pageDelay = ref(5)
 const formats = ref(['md', 'pdf'])
 const outDir = ref('')
 const defaultOutDir = ref('')
@@ -28,11 +34,14 @@ const syncDb = ref(false)
 const delay = ref(3)
 const proxy = ref('')
 const retries = ref(2)
-const advanced = ref([])
+const advanced = ref(false)
+const choices = [
+  { value: 'md', label: 'Markdown' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'html', label: 'HTML' },
+  { value: 'txt', label: 'TXT' },
+]
 const savingPath = ref(false)
-const articleHtml = ref('')
-const articleLoading = ref(false)
-const articlePreviewError = ref('')
 const canDownload = computed(() => props.selected.length > 0 && !props.running && formats.value.length > 0)
 const ragRoot = computed(() => (outDir.value || defaultOutDir.value || '').trim())
 const ragDefaultOut = computed(() =>
@@ -47,20 +56,11 @@ onMounted(async () => {
   } catch { /* 使用应用默认值 */ }
 })
 
-watch(() => props.active?.url, async (url) => {
-  articleHtml.value = ''
-  articlePreviewError.value = ''
-  if (!url) return
-  articleLoading.value = true
-  try {
-    const data = await getArticleContent(url)
-    if (props.active?.url === url) articleHtml.value = data.content_html || ''
-  } catch (exc) {
-    if (props.active?.url === url) articlePreviewError.value = exc.message || '正文预览不可用'
-  } finally {
-    if (props.active?.url === url) articleLoading.value = false
-  }
-}, { immediate: true })
+function openTools() {
+  if (!props.running) toolsOpen.value = true
+}
+
+defineExpose({ saveCsv, openTools, openRagDialog })
 
 async function browsePath() {
   try {
@@ -84,22 +84,43 @@ async function savePath() {
   }
 }
 
+const options = computed(() => ({
+  out: ragRoot.value,
+  min_read: minRead.value > 0 ? minRead.value : null,
+  layout: layout.value,
+  timeout: timeout.value,
+  page_delay: pageDelay.value,
+  formats: formats.value,
+  delay: delay.value,
+  images: images.value,
+  media: media.value,
+  resume: resume.value,
+  sync_db: syncDb.value,
+  date_prefix: datePrefix.value,
+  proxy: proxy.value || null,
+  retries: retries.value,
+}))
+
+function selection() {
+  return props.selected.map(({ content_html, articles, ...item }) => item)
+}
+
 function submit() {
   if (!canDownload.value) return
   emit('submit', {
+    ...options.value,
     links: props.selected.map((item) => item.url).filter(Boolean).join('\n'),
-    out: outDir.value || '',
-    formats: formats.value,
-    delay: delay.value,
-    images: images.value,
-    media: media.value,
-    resume: resume.value,
-    sync_db: syncDb.value,
-    date_prefix: datePrefix.value,
-    proxy: proxy.value || null,
-    retries: retries.value,
-    single: false,
+    articles: selection(),
   })
+}
+
+async function saveCsv() {
+  try {
+    const result = await exportSelected(selection(), ragRoot.value)
+    ElMessage.success('清单已保存到 ' + result.path)
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
 }
 
 function openRagDialog() {
@@ -129,136 +150,101 @@ function submitRagExport() {
 </script>
 
 <template>
-  <el-card shadow="never" class="form-card flow-card preview-card" :class="{ 'is-empty': !active }">
-    <template #header>
-      <div class="card-title">
-        <div class="list-title-group">
-          <span class="step-number">03</span>
-          <span class="title-group">
-            <span class="title">文章预览</span>
-            <span class="title-sub">确认正文内容</span>
-          </span>
-        </div>
-      </div>
-    </template>
-
-    <template v-if="active">
-      <div class="article-preview">
-        <div class="preview-eyebrow">文章预览</div>
-        <div class="preview-article-title">{{ active.title || '未命名文章' }}</div>
-        <div class="preview-meta">
-          <span>{{ active.nickname || '微信公众号' }}</span>
-          <span v-if="active.publish_time">{{ active.publish_time }}</span>
-          <el-link :href="active.url" target="_blank" rel="noopener noreferrer" type="primary">打开原文 ↗</el-link>
-        </div>
-        <p v-if="active.digest" class="preview-digest">{{ active.digest }}</p>
-      </div>
-      <div class="article-body-preview">
-        <div v-if="articleLoading" class="body-preview-state">正在加载正文预览…</div>
-        <div v-else-if="articlePreviewError" class="body-preview-state">{{ articlePreviewError }}</div>
-        <div v-else-if="articleHtml" class="article-body-content" v-html="articleHtml"></div>
-      </div>
-      <div class="selection-summary">
-        <span class="selection-count">{{ selected.length }}</span>
-        <span>篇已选中</span>
-        <span class="selection-hint">当前：{{ active.title || '输入的文章' }}</span>
-      </div>
-    </template>
-
-    <div v-else class="article-empty preview-waiting">
-      <span class="empty-index">03</span>
-      <strong>等待选择文章</strong>
-      <span>在左侧列表中选中文章后，这里会显示标题与正文预览</span>
+  <section class="surface download-card" aria-labelledby="download-heading">
+    <div class="panel-header">
+      <h2 id="download-heading"><el-icon><Operation /></el-icon>下载设置</h2>
+      <el-button v-if="finished && !running" text :icon="FolderOpened" @click="emit('open')">打开目录</el-button>
     </div>
-  </el-card>
-
-  <el-card shadow="never" class="form-card flow-card download-card">
-    <template #header>
-      <div class="card-title">
-        <div class="list-title-group">
-          <span class="step-number">04</span>
-          <span class="title-group">
-            <span class="title">下载配置</span>
-            <span class="title-sub">格式与保存位置</span>
-          </span>
-        </div>
-        <span class="preview-total">{{ formats.length }} 种格式</span>
-      </div>
-    </template>
 
     <div class="download-settings">
-      <div class="setting-label">输出格式</div>
-      <div class="format-options">
-        <el-checkbox-group v-model="formats">
-          <el-checkbox-button value="md">Markdown</el-checkbox-button>
-          <el-checkbox-button value="pdf">PDF</el-checkbox-button>
-          <el-checkbox-button value="html">HTML</el-checkbox-button>
-          <el-checkbox-button value="txt">TXT</el-checkbox-button>
+      <div>
+        <div class="setting-label">输出格式<span>可多选</span></div>
+        <el-checkbox-group v-model="formats" aria-label="输出格式" class="format-options">
+          <el-checkbox v-for="format in choices" :key="format.value" :value="format.value">
+            {{ format.label }}<el-icon v-if="formats.includes(format.value)"><Check /></el-icon>
+          </el-checkbox>
         </el-checkbox-group>
+        <p v-if="!formats.length" class="format-error" role="alert">请至少选择一种输出格式</p>
       </div>
-      <div class="directory-setting">
-        <el-input v-model="outDir" placeholder="保存位置（留空使用默认目录）" clearable />
-        <el-button :icon="FolderOpened" title="选择目录" @click="browsePath" />
+
+      <div>
+        <div class="setting-label">
+          <label for="output-path">保存位置</label>
+          <el-button link type="primary" :loading="savingPath" @click="savePath">保存为默认</el-button>
+        </div>
+        <div class="directory-setting">
+          <el-input
+            id="output-path" v-model="outDir" :prefix-icon="Folder"
+            :placeholder="defaultOutDir || '使用应用默认目录'" :title="outDir || defaultOutDir" clearable
+          />
+          <el-button :icon="FolderOpened" title="选择目录" aria-label="选择目录" @click="browsePath" />
+        </div>
+        <p v-if="outDir && defaultOutDir && outDir !== defaultOutDir" class="path-hint" :title="defaultOutDir">默认目录 {{ defaultOutDir }}</p>
       </div>
-      <div class="path-actions">
-        <span>默认：{{ defaultOutDir || '应用默认目录' }}</span>
-        <el-button link type="primary" :loading="savingPath" @click="savePath">保存为默认</el-button>
+
+      <div>
+        <div class="setting-label">下载选项</div>
+        <div class="download-checks">
+          <el-checkbox v-model="datePrefix">文件名添加日期</el-checkbox>
+          <el-checkbox v-model="images">下载图片</el-checkbox>
+          <el-checkbox v-model="media">下载封面与音频</el-checkbox>
+          <el-checkbox v-model="resume">断点续传</el-checkbox>
+          <el-checkbox v-model="syncDb">同步到数据库</el-checkbox>
+          <el-popconfirm title="将保存目录中的归档同步到 MySQL？" width="248" confirm-button-text="同步" cancel-button-text="取消" @confirm="emit('sync-db', ragRoot)">
+            <template #reference>
+              <el-button link type="primary" :disabled="running" title="补录本地归档，无需重新下载">仅同步本地归档</el-button>
+            </template>
+          </el-popconfirm>
+        </div>
       </div>
-      <div class="download-checks">
-        <el-checkbox v-model="datePrefix">文件名添加日期</el-checkbox>
-        <el-checkbox v-model="images">下载图片</el-checkbox>
-        <el-checkbox v-model="media">下载封面与音频</el-checkbox>
-        <el-checkbox v-model="resume">断点续传</el-checkbox>
-        <el-checkbox v-model="syncDb">同步到数据库</el-checkbox>
-      </div>
-      <el-collapse v-model="advanced" class="settings advanced-settings">
-        <el-collapse-item title="网络高级设置" name="network">
-          <el-form-item label="请求间隔（秒）">
-            <el-input-number v-model="delay" :min="0" :max="300" :step="0.5" controls-position="right" />
-          </el-form-item>
-          <el-form-item label="代理地址">
-            <el-input v-model="proxy" placeholder="可选，如 http://127.0.0.1:7890" />
-          </el-form-item>
-          <el-form-item label="失败重试次数">
-            <el-input-number v-model="retries" :min="0" :max="10" controls-position="right" />
-          </el-form-item>
-        </el-collapse-item>
-      </el-collapse>
     </div>
 
-    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="flow-alert" />
+    <button class="advanced-entry" type="button" @click="advanced = true">
+      <el-icon><Setting /></el-icon>高级设置<span>阅读量、目录与网络</span><el-icon><ArrowRight /></el-icon>
+    </button>
+    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
     <div class="download-actions">
-      <template v-if="running">
-        <el-button v-if="taskKind === 'sync_db'" type="primary" loading disabled>
-          正在同步数据库…
-        </el-button>
-        <el-button v-else-if="taskKind === 'rag_export'" type="primary" loading disabled>
-          正在生成知识库包…
-        </el-button>
-        <el-button v-else type="danger" plain @click="emit('stop')">停止下载</el-button>
-      </template>
-      <template v-else>
-        <el-button type="primary" :icon="Download" :disabled="!canDownload" @click="submit">
-          {{ selected.length ? `下载所选 ${selected.length} 篇` : '先选择文章' }}
-        </el-button>
-        <el-button
-          title="只把本地已下载的文章补录到 MySQL，不会重新下载文章"
-          @click="emit('sync-db')"
-        >
-          仅同步到数据库
-        </el-button>
-        <el-button
-          :icon="Box"
-          title="把本地已归档文章整理成可上传知识库的分批 Markdown 包，不会重新下载文章"
-          @click="openRagDialog"
-        >
-          生成知识库包
-        </el-button>
-      </template>
-      <el-button v-if="finished && !running" :icon="FolderOpened" @click="emit('open')">打开目录</el-button>
+      <el-button v-if="running" type="danger" plain @click="emit('stop')">停止{{ taskKind === 'monitor' ? '监测' : '任务' }}</el-button>
+      <el-button v-else type="primary" :icon="Download" :disabled="!canDownload" @click="submit">
+        {{ selected.length ? '下载所选 ' + selected.length + ' 篇' : '开始下载' }}
+      </el-button>
     </div>
-    <p class="download-footnote">单篇与多篇都会按当前配置创建同一种下载任务；“仅同步到数据库”和“生成知识库包”只处理本地已归档内容，不会重新下载文章。</p>
-  </el-card>
+  </section>
+
+  <el-dialog v-model="advanced" title="高级设置" width="490px" append-to-body>
+    <el-form class="advanced-settings" label-position="left" label-width="auto">
+      <el-form-item label="最低阅读量（0 不限制）">
+        <el-input-number v-model="minRead" :min="0" :precision="0" controls-position="right" />
+      </el-form-item>
+      <p v-if="minRead" class="flow-hint">需要有效凭据。微信未返回阅读量的文章将跳过。</p>
+      <el-form-item label="归档方式">
+        <el-select v-model="layout">
+          <el-option value="rag" label="按年份和月份" />
+          <el-option value="classic" label="按公众号" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="历史翻页间隔（秒）">
+        <el-input-number v-model="pageDelay" :min="0" :max="300" controls-position="right" />
+      </el-form-item>
+      <el-form-item label="请求超时（秒）">
+        <el-input-number v-model="timeout" :min="1" :max="300" controls-position="right" />
+      </el-form-item>
+      <el-form-item label="请求间隔（秒）">
+        <el-input-number v-model="delay" :min="0" :max="300" :step="0.5" controls-position="right" />
+      </el-form-item>
+      <el-form-item label="代理地址">
+        <el-input v-model="proxy" placeholder="可选，如 http://127.0.0.1:7890" />
+      </el-form-item>
+      <el-form-item label="失败重试次数">
+        <el-input-number v-model="retries" :min="0" :max="10" controls-position="right" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button type="primary" @click="advanced = false">完成</el-button>
+    </template>
+  </el-dialog>
+
+  <ToolsDialog v-model="toolsOpen" :source="source" :defaults="options" @start="(kind, payload) => emit('tool', kind, payload)" />
 
   <el-dialog
     v-model="ragDialogOpen"
@@ -290,7 +276,7 @@ function submitRagExport() {
           </div>
         </el-form-item>
       </el-form>
-      <p class="rag-export-hint">图片会使用已上传的 OSS 地址；未配置 OSS 时本地图片不会包含在知识库包中。生成过程可在运行日志中查看。</p>
+      <p class="rag-export-hint">已配置 OSS 时会将本地图片上传到对应的 Bucket。未配置时仅保留可用的远程图片地址。生成过程可在运行日志中查看。</p>
     </div>
     <template #footer>
       <el-button @click="ragDialogOpen = false">取消</el-button>

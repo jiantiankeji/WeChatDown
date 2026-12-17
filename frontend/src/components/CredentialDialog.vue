@@ -46,7 +46,8 @@ async function clear() {
 watch(
   () => props.visible,
   (open) => {
-    if (open) error.value = ''
+    error.value = ''
+    if (!open) url.value = uin.value = key.value = passTicket.value = ''
   },
 )
 </script>
@@ -60,8 +61,7 @@ watch(
     @update:model-value="(value) => { if (!value) emit('close') }"
   >
     <el-alert type="info" :closable="false" show-icon class="cred-tip">
-      自动扫描的 key 失效时可用这里手动传入：在微信中打开任意一篇公众号文章，复制地址栏完整链接（含
-      <code>uin</code>、<code>key</code> 参数）粘贴到下面。
+      读取历史列表时会自动扫描微信进程内存与本地缓存中的凭据。若自动扫描的 key 失效或想固定账户，可在这里手动传入：在微信中打开任意一篇公众号文章，复制地址栏完整链接（含 uin、key 参数）粘贴到下面。下载公开单篇文章可跳过。
     </el-alert>
 
     <el-form label-position="top">
@@ -77,22 +77,20 @@ watch(
       </el-form-item>
       <div class="cred-grid">
         <el-form-item label="uin">
-          <el-input v-model="uin" placeholder="纯数字，如 1312345678" />
+          <el-input v-model="uin" placeholder="十进制数字或微信 4.x 编码，如 1312345678" />
         </el-form-item>
         <el-form-item label="key">
-          <el-input v-model="key" placeholder="16-64 位十六进制" />
+          <el-input v-model="key" type="password" show-password autocomplete="off" />
         </el-form-item>
         <el-form-item label="pass_ticket">
-          <el-input v-model="passTicket" placeholder="可留空" />
+          <el-input v-model="passTicket" type="password" show-password autocomplete="off" placeholder="可留空" />
         </el-form-item>
       </div>
     </el-form>
 
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
 
-    <p class="form-tip">
-      凭据保存在本机 <code>data/credentials.json</code>，优先于自动扫描；点“清除”可恢复自动扫描。
-    </p>
+    <p class="form-tip">凭据由当前 Windows 账户加密保存，优先于自动扫描；清除后恢复自动扫描。</p>
 
     <template #footer>
       <el-button :disabled="busy" @click="clear">清除</el-button>

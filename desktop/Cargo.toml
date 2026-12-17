@@ -1,0 +1,29 @@
+[package]
+name = "wechat-archive"
+version = "2.1.0"
+edition = "2021"
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+chrono = "0.4"
+url = "2"
+regex = "1"
+dom_query = "0.27"
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+ring = "0.17"
+mysql = { version = "26", default-features = false, features = ["minimal-rust", "native-tls"] }
+rfd = "0.15"
+imagesize = "0.14"
+walkdir = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+strip = true
+opt-level = 2

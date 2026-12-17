@@ -1,137 +1,77 @@
-# 微信公众号文章下载器
+# 微信公众号下载器 2.1
 
-一个本地运行的公众号文章下载与归档工具，提供 Vue 网页界面和 Python 命令行。下载任务在本机执行，连接配置和凭据保存在本机数据目录。
+Windows 10/11 x64 桌面应用。Rust 负责请求、解析、导出、归档和同步，Tauri 2 将 Vue 3 界面嵌入同一个 EXE。界面直接通过 IPC 调用后台任务。桌面与命令行共用同一套实现，无需 Python、本地 HTTP 服务或 Node.js 运行环境。
 
-## 功能
+## 使用
 
-- 下载单篇文章或公众号历史文章，支持关键词、日期、原创和阅读量筛选。
-- 导出 Markdown、HTML、TXT、PDF，并可保存图片、封面和音频。
-- 按日期整理文章，生成本地索引和清单，支持断点续传。
-- 在网页界面查看任务日志、预览文章、管理常用链接和下载目录。
-- 可选配置 MySQL 增量同步和阿里云 OSS 图片存储。
-- 在网页端把本地归档整理成可上传 RAG 知识库的分批 Markdown 包，可配置每批篇数、处理上限和输出目录。
-- 修改数据库密码或同步失败后，可仅把本地已归档文章重新同步到 MySQL，不会重新下载文章。
-- 自动扫描微信本地凭据，也可在网页界面手动配置。
+双击 `dist-release/公众号下载器.exe`。系统需要 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，生成 PDF 还需要 Edge 或 Chrome。
 
-## 运行环境
+1. 粘贴一条微信文章链接，解析公众号并预览正文。多条链接可每行一条，解析后自动去重。公开单篇文章可直接下载。
+2. 获取历史文章时会自动扫描当前电脑上微信进程内存与本机微信缓存（如 `%APPDATA%\Tencent\xwechat\radium\web\profiles`）中的 uin、key、pass_ticket；扫描为只读，凭据仅保存在内存中用于本机请求，不写入磁盘。若微信以更高权限运行，进程扫描可能需要以管理员身份启动本应用，失败时会退回缓存扫描。也可在“手动凭据”中提供本人有权使用的参数，手动凭据优先于自动扫描。点击“验证”会列出候选并逐个验证。可解析带 `__biz` 的公众号主页或文章链接。
+3. 列表支持按标题、日期和原创标记勾选。点击“导出清单”将选中条目写入归档目录中的 `exports`。下载配置可选 Markdown、HTML、TXT、PDF、图片、封面和音频，视频仅保存标识。
+4. “阅读量、目录与网络设置”提供最低阅读量、按年月或按公众号归档、请求间隔、超时、代理和重试设置。启用阅读量下限会额外请求统计信息，无法确认阅读量的条目会跳过并写入日志。
+5. 启用续传后重新提交链接，应用会核对完成记录和所选格式的文件。点击“停止任务”后会在当前操作结束时退出。
 
-- Python 3.10 或更新版本。
-- Node.js 18 或更新版本，用于构建网页前端。
-- PDF 导出需要本机安装 Microsoft Edge 或 Google Chrome。
-- MySQL 同步和 OSS 上传为可选功能，需要配置对应服务账号。
+## 批量任务与归档维护
 
-## 快速开始
+在下载配置下方打开“收藏监测 · 历史批量下载 · 归档维护”。
 
-在项目根目录运行：
-
-```powershell
-python -m pip install -r backend/requirements.txt
-cd frontend
-npm ci
-npm run build
-cd ..
-python -m backend.main
-```
-
-启动后，在浏览器打开 `http://127.0.0.1:8765`。开发前端时，可另开终端运行 `cd frontend && npm run dev`。
-
-## 网页设置
-
-顶部的“连接设置”可以配置 MySQL 和 OSS。每个服务都支持连接测试；密码与密钥只在保存时提交，读取设置时后端只返回是否已配置，不会把原值发送给浏览器。密码输入留空表示保持已有值，页面提供单独的清除选项。
-
-如果数据库同步因为密码未配置或连接失败而中断，重新填写密码后，可以在“连接设置 → 数据库”点击“仅同步到数据库（不下载）”，或直接点击“下载配置”卡片中的“仅同步到数据库”。它会先保存当前连接设置，再读取当前下载目录的本地归档，只补录 MySQL 中缺少的文章，不会请求微信接口，也不会重新下载文章、图片或导出文件。重复点击是安全的：已存在的同标题文章会被跳过，但若其封面是校徽 logo、动图或装饰小图，会按正文首张正常配图自动修复。封面选择会跳过校徽 logo、GIF 动图以及过小或过扁的装饰图。
-
-配置保存在 `backend/data/db.env` 和 `backend/data/oss.env`。打包版会把运行数据放在 EXE 同级的 `data` 目录。环境变量可以补充空白配置项：
-
-| 服务 | 环境变量 |
+| 任务 | 行为 |
 | --- | --- |
-| MySQL | `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE` |
-| OSS | `OSS_ENDPOINT`、`OSS_BUCKET`、`OSS_PREFIX`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` |
+| 收藏监测 | 对有公众号标识的收藏查新，跳过已归档标题和链接。可单次运行或定时检查。循环需保持应用运行，间隔 1 至 1440 分钟。 |
+| 历史批量下载 | 使用当前来源或输入公众号标识，设置起始页、页数、上限、日期、关键词和原创条件。多个关键词用逗号分隔，匹配任意一个即可。 |
+| 重建索引 | 扫描已归档文章，恢复索引、清单和语料库。已有索引先备份到 `_index`。 |
+| 整理平铺文章 | 将 `[2025-06-12-1800]标题.md` 等文件和“图片”“视频”“封面”中的媒体归入年月目录，冲突文件保留并加编号。记录写入 `_index/organize.log`。 |
+| 归位孤立媒体 | 按标题和时间将 `_orphan` 下可确定归属的媒体移回文章目录。 |
+| 修复空白页面 | 修复旧 HTML 正文隐藏样式，已有 PDF 会重新打印。原文件先保存到该篇的 `_backup`。 |
+| 预览与补录数据库 | 按标题增量补录，尝试更新异常封面。 |
+| 补全数据库封面 | 仅补空封面，优先选择本地正文合适配图，再尝试数据库正文配图。 |
 
-配置文件的非空字段优先于同名环境变量。不要把本机 `data` 目录、凭据或带有真实连接信息的配置文件提交到版本库。
+“仅预览”不会移动或写入归档文件，不会写入数据库或上传 OSS。历史查询和监测预览会请求微信，数据库预览会只读查询 MySQL。执行前请核对归档目录和日志。同步需明确选择，监测不会默认写入数据库。
 
-归档与监测工具还支持以下环境变量：
+## 数据和配置
 
-| 变量 | 用途 | 默认值 |
-| --- | --- | --- |
-| `WECHAT_KNOWLEDGE_ROOT` | 监测、整理与同步使用的本地知识库根目录 | `~/Desktop/公众号知识库` |
-| `WECHAT_ARCHIVE_SOURCE` | 数据库同步的 `source` 字段与 Markdown 导出署名 | `微信公众号` |
-| `WECHAT_SITE_BASE` | 补全正文中相对图片地址的站点前缀 | 空 |
+- 从源码仓库的 `dist-release` 运行时，默认使用仓库根目录的 `data/`、`downloads/`。将 EXE 单独复制到可写目录运行时，使用 EXE 同级数据目录。已有便携版数据目录优先。自定义下载位置可在界面保存。
+- 收藏和目录设置分别存放在 `data/shortcuts.json`、`data/settings.json`。微信手动凭据与服务连接信息分别存放在 `data/session.bin`、`data/services.bin`，以 Windows 当前用户 DPAPI 加密。换电脑或账户后需重新配置。分发时只复制 EXE，切勿附带个人数据。自动扫描的微信凭据只在内存中使用，不会写入这些文件。
+- 旧版归档可以直接使用。应用识别已有的 `_index/articles.jsonl`、`.source_url` 和 `state.json`。新归档额外保存 `.archive.json`，未选择 HTML 时保存 `.body.html` 以支持同步和知识库导出。时间无法识别时按当前本机时间归档。只有 PDF 的旧文章缺少可读取正文，会跳过正文导出。
+- “生成知识库包”按分类规则生成 Markdown、分类清单和 README。默认每批 50 篇，输出目录为 `rag_upload`。若输出目录非空则创建带时间的子目录。
+- “仅同步到数据库”会直接写入已配置的 MySQL 表 `toolbox_news`。需要字段 `id, title, date, summary, cover, views, category, source, content, is_top, is_featured`。远程连接启用 TLS 验证。数据库连接测试只执行 `SELECT 1`。
+- 配置完整的 OSS 后，执行同步或生成知识库包会上传本地正文图片。使用标准地域 Endpoint，例如 `https://oss-cn-hangzhou.aliyuncs.com`，连接测试读取 Bucket 信息。未配置时保留可用的远程地址。
+- 环境变量可补充空白配置。支持 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`，以及 `OSS_ENDPOINT`、`OSS_BUCKET`、`OSS_PREFIX`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`。`WECHAT_ARCHIVE_SOURCE` 设置署名，`WECHAT_SITE_BASE` 补全相对图片地址，`WECHAT_KNOWLEDGE_ROOT` 设置命令行维护与监测的默认目录。
 
-MySQL 同步目标为 `toolbox_news` 表，需要该表包含文章标题、日期、摘要、封面、正文等同步字段。网页中的“测试连接”只验证账号能否连接数据库，不会写入数据。
+## 同一个 EXE 的命令行模式
 
-## 命令行
-
-从项目根目录运行：
-
-```powershell
-# 交互式下载
-python -m backend.app.cli
-
-# 下载单篇文章
-python -m backend.app.cli --url "https://mp.weixin.qq.com/s/..."
-
-# 下载公众号文章，可组合使用日期、关键词和导出选项
-python -m backend.app.cli --url "https://mp.weixin.qq.com/mp/profile_ext?action=home&__biz=..." `
-  --since 2025-01-01 --format md,html --out downloads
-
-# 预览待同步内容，不写入数据库
-python -m backend.app.tools sync --root "D:/articles"
-
-# 确认后执行数据库同步
-python -m backend.app.tools sync --root "D:/articles" --apply
-```
-
-查看所有参数：
+在 PowerShell 7 中，使用管道等待窗口子系统的程序并显示输出。无参数启动时进入图形界面。
 
 ```powershell
-python -m backend.app.cli --help
-python -m backend.app.tools --help
+$app = '.\dist-release\公众号下载器.exe'
+& $app --help | Out-Host
+& $app --self-test | Out-Host
+& $app download --url 'https://mp.weixin.qq.com/s/...' --format md,html --resume | Out-Host
+& $app download --biz '公众号标识' --start-page 1 --end-page 3 --min-read 100 --dry-run | Out-Host
+& $app monitor --pages 2 --max-articles 20 --dry-run | Out-Host
+& $app monitor --pages 1 --loop 1800 | Out-Host
+& $app verify --biz '公众号标识' | Out-Host
+& $app reindex --root '.\downloads' | Out-Host
+& $app organize --root 'D:\articles' | Out-Host
+& $app repair --root 'D:\articles' | Out-Host
+& $app fix-hidden --root 'D:\articles' | Out-Host
+& $app sync --limit 20 | Out-Host
+& $app fill-covers | Out-Host
+& $app rag-export --root '.\downloads' --rag-batch 50 | Out-Host
 ```
 
-## 打包 Windows EXE
+维护命令 `reindex`、`organize`、`repair`、`fix-hidden`、`sync` 和 `fill-covers` 默认预览，加 `--apply` 才执行。下载和监测默认执行，使用 `--dry-run` 预览。知识库导出会直接写入。可用 `import-settings --root 目录` 从旧版 `db.env`、`oss.env` 一次性导入连接配置，导入后会加密回读验证，拒绝覆盖不同的现有配置。
+
+## 构建和测试
+
+构建机需要 Rust stable MSVC x64、Visual Studio C++ 构建工具、Windows SDK、Node.js 22.12+、npm 和 PowerShell 7。在根目录执行以下命令。
 
 ```powershell
-scripts\build.bat --no-config
+./scripts/build-desktop.ps1 -Test -SmokeTest
+cargo test --locked --release --manifest-path desktop/Cargo.toml -- --include-ignored
 ```
 
-产物位于 `dist-release`。分发版默认不复制本机配置；首次启动时会创建数据目录。若要在可信的本机环境中保留已有配置，可在确认配置内容后运行 `scripts\build.bat`。
+第一条命令按锁文件构建并验证 EXE。依赖已缓存时可加 `-Offline`。第二条包含调用本机无头浏览器的 PDF 测试。产物未签名。Rust 源码位于 `desktop/src`，界面位于 `frontend/src`，主入口分别为 `main.rs` 和 `App.vue`。
 
-应用图标由 `assets/app.ico` 提供（包含 16–256px 多尺寸），`scripts/build.py` 打包时会自动嵌入 exe；替换图标后重新打包即可生效。
-
-## 项目结构
-
-```text
-backend/
-  app/
-    web/              本地 HTTP 服务、API 和任务流
-    integrations/     MySQL、OSS 及连接设置
-    cli.py            下载命令行
-    client.py         微信接口客户端
-    credentials.py    本机凭据扫描与管理
-    downloader.py     下载、续传和文章状态
-    parser.py         链接及文章解析
-    exporters.py      文件导出和媒体下载
-    indexer.py        本地归档索引
-    organizer.py      文件整理和修复
-    paths.py          本机数据目录和设置路径
-  data_templates/     不含账号信息的初始配置模板
-  main.py             本地网页服务入口
-frontend/             Vue 3 + Vite 界面
-scripts/              Windows 打包脚本
-```
-
-## 本机数据与隐私
-
-`backend/data/`、下载目录、构建产物、日志和虚拟环境均为运行数据或本机构建文件，不属于源码；`.gitignore` 已排除这些路径。程序不内置任何公众号收藏，收藏只保存在 `backend/data/shortcuts.json`，首次运行从空列表开始。请不要把真实密码、访问密钥、微信凭据、个人路径或私有服务器地址写入 README、示例配置或提交记录。
-
-微信凭据和数据库/OSS 密钥会以本地配置文件形式保存。请限制本机账户访问权限；共享或分发 EXE 时使用 `--no-config`，并自行确认下载目录和日志中不含需要保密的内容。
-
-## 已知限制
-
-- 微信接口和本地凭据格式可能变化，凭据过期后需要重新扫描或手动更新。
-- 下载受微信访问权限、频率限制和网络环境影响。
-- 视频文件不直接下载；可选媒体处理会保存相关标识。
-- OSS 配置仅用于同步流程中的图片上传；未配置 OSS 时会保留可用的远程图片地址。
-
-请仅下载你有权访问和保存的内容，并遵守平台规则、著作权要求及适用法律。
+仅下载有权访问和保存的文章。实际可用性受页面结构、凭据有效期、服务权限和访问频率限制。

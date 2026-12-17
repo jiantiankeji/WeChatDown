@@ -1,0 +1,16 @@
+{
+  "productName": "公众号下载器",
+  "version": "2.1.0",
+  "identifier": "cn.local.wechatarchive",
+  "build": { "frontendDist": "../frontend/dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "title": "微信公众号下载器", "width": 1380, "height": 900, "minWidth": 820, "minHeight": 600, "center": true }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: https://*.qpic.cn https://*.qq.com https://*.qlogo.cn; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

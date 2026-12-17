@@ -1,153 +1,80 @@
-/** 后端 API 封装。 */
+import { nextTick } from 'vue'
 
-async function request(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    throw new Error(data.error || `请求失败 (${response.status})`)
+const core = window.__TAURI__?.core
+
+async function invoke(command, args) {
+  try {
+    return await core.invoke(command, args)
+  } catch (error) {
+    throw new Error(String(error))
   }
-  return data
 }
 
-export const getHealth = () => request('/api/health')
+function request(api, payload = {}, method = 'GET') {
+  return invoke('request', { api, method, payload })
+}
 
-export const getCredentials = (force = false) =>
-  request(`/api/credentials${force ? '?refresh=1' : ''}`)
+export const getCredentials = () => request('credentials')
+export const saveCredentials = (p) => request('credentials', p, 'POST')
+export const clearCredentials = () => request('credentials', {}, 'DELETE')
+export const getShortcuts = () => request('shortcuts')
+export const addShortcut = (p) => request('shortcuts', p, 'POST')
+export const deleteShortcut = (id) => request('shortcuts', { id }, 'DELETE')
+export const getSettings = () => request('settings')
+export const saveSettings = (p) => request('settings', p, 'POST')
+export const pickDirectory = (initial) => request('pick-directory', { initial })
+export const openFolder = (path) => request('open-folder', { path })
+export const getIntegrationSettings = () => request('integrations')
+export const saveIntegrationSettings = (p) => request('integrations', p, 'POST')
+export const testIntegration = (kind, config) => request('integrations/test', { kind, config })
+export const resolveSource = (url) => request('resolve-source', { url })
+export const getArticleContent = (url) => request('article-content', { url })
+export const previewArticles = (biz, offset = 0) => request('preview', { biz, offset })
+export const exportSelected = (articles, root) => request('export-selected', { articles, root })
+export const stopTask = (id) => invoke('cancel', { id })
 
-export const startCredentialRefresh = (biz = '') =>
-  request('/api/credentials/refresh', {
-    method: 'POST',
-    body: JSON.stringify({ biz }),
-  })
-
-export const saveCredentials = (payload) =>
-  request('/api/credentials', { method: 'POST', body: JSON.stringify(payload) })
-
-export const clearCredentials = () => request('/api/credentials', { method: 'DELETE' })
-
-export const classifyLinks = (links) =>
-  request('/api/classify', {
-    method: 'POST',
-    body: JSON.stringify({ links }),
-  })
-
-export const startTask = (payload) =>
-  request('/api/download', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-
-export const ragExport = (payload = {}) =>
-  request('/api/rag-export', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-
-export const startMonitor = (payload = {}) =>
-  request('/api/monitor', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-
-/** 仅把本地已下载文章补录到数据库，不触发下载。 */
-export const startSyncDb = (payload = {}) =>
-  request('/api/sync-db', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-
-export const stopTask = (taskId) =>
-  request(`/api/stop/${taskId}`, { method: 'POST' })
-
-export const openFolder = (path) =>
-  request('/api/open-folder', {
-    method: 'POST',
-    body: JSON.stringify({ path }),
-  })
-
-export const getShortcuts = () => request('/api/shortcuts')
-
-export const getSettings = () => request('/api/settings')
-
-export const pickDirectory = (initial = '') =>
-  request('/api/pick-directory', {
-    method: 'POST',
-    body: JSON.stringify({ initial }),
-  })
-
-export const saveSettings = (payload) =>
-  request('/api/settings', { method: 'POST', body: JSON.stringify(payload) })
-
-export const getIntegrationSettings = () => request('/api/integrations')
-
-export const saveIntegrationSettings = (payload) =>
-  request('/api/integrations', { method: 'POST', body: JSON.stringify(payload) })
-
-export const testIntegration = (kind, config) =>
-  request('/api/integrations/test', {
-    method: 'POST',
-    body: JSON.stringify({ kind, config }),
-  })
-
-export const previewArticles = (biz, offset = 0) =>
-  request('/api/preview', {
-    method: 'POST',
-    body: JSON.stringify({ biz, offset }),
-  })
-
-export const resolveSource = (url) =>
-  request('/api/resolve-source', {
-    method: 'POST',
-    body: JSON.stringify({ url }),
-  })
-
-export const getArticleContent = (url) =>
-  request('/api/article-content', {
-    method: 'POST',
-    body: JSON.stringify({ url }),
-  })
-
-export const exportSelected = (articles, name = '选中文章') =>
-  request('/api/export-selected', {
-    method: 'POST',
-    body: JSON.stringify({ articles, name }),
-  })
-
-export const addShortcut = (payload) =>
-  request('/api/shortcuts', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-
-export const deleteShortcut = (id) =>
-  request(`/api/shortcuts/${id}`, { method: 'DELETE' })
-
-/**
- * 订阅任务事件流。
- * @returns {() => void} 取消订阅
- */
-export function streamTask(taskId, { onLog, onStatus, onEvent } = {}) {
-  const source = new EventSource(`/api/stream/${taskId}`)
-  source.onmessage = (event) => {
-    let item
-    try {
-      item = JSON.parse(event.data)
-    } catch {
-      return
-    }
-    if (item.type === 'log') {
-      onLog?.(item)
-    } else if (item.type === 'status') {
-      onStatus?.(item)
-    } else {
-      onEvent?.(item)
-    }
+// Install the handler before launching the worker, even for short local tasks.
+export function runJob(kind, payload, { onLog, onStatus, onEvent }) {
+  const id = crypto.randomUUID()
+  const events = new core.Channel()
+  let closed = false
+  events.onmessage = (item) => {
+    if (closed) return
+    if (item.type === 'log') onLog?.(item)
+    else if (item.type === 'status') onStatus?.(item)
+    else onEvent?.(item)
   }
-  source.onerror = () => {
-    /* 任务结束后由 onStatus 关闭；这里保持连接等待浏览器重连 */
+  invoke('run_job', { kind, payload, id, events }).catch((error) => {
+    if (closed) return
+    onLog?.({ level: 'ERROR', message: error.message })
+    onStatus?.({ status: 'failed', stats: { failed: 1 } })
+  })
+  return { id, close: () => { closed = true } }
+}
+
+export async function desktopReady() {
+  if (!core) return
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a')
+    if (!link || link.getAttribute('href')?.startsWith('#')) return
+    event.preventDefault()
+    if (link.href.startsWith('https://mp.weixin.qq.com/')) {
+      request('open-article', { url: link.href })
+    }
+  })
+  if (await invoke('ready', { checked: false })) {
+    const data = await resolveSource('https://mp.weixin.qq.com/s/one\nhttps://mp.weixin.qq.com/s/two')
+    if (data.articles?.length !== 2 || !document.querySelector('.download-card')) return
+    document.querySelector('.tools-entry')?.click()
+    await nextTick()
+    await nextTick()
+    if (!document.querySelector('.tools-form')) return
+    runJob('download', { formats: [] }, {
+      onStatus: (item) => {
+        if (item.status === 'failed' && item.stats.failed === 1) {
+          invoke('ready', { checked: true })
+        }
+      },
+    })
   }
-  return () => source.close()
 }

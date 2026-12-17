@@ -1,11 +1,13 @@
 <script setup>
-import { onMounted, ref } from 'vue'
-import { Close, Link, RefreshRight, Star } from '@element-plus/icons-vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { ArrowDown, Close, Link, RefreshRight, Right, Star } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { addShortcut, deleteShortcut, getShortcuts, resolveSource } from '../lib/api'
 
 const props = defineProps({ credentialsReady: { type: Boolean, default: false } })
 const emit = defineEmits(['resolved', 'refresh-creds'])
+const input = ref(null)
+const bookmarks = ref(null)
 const url = ref('')
 const source = ref(null)
 const loading = ref(false)
@@ -13,8 +15,18 @@ const error = ref('')
 const favorites = ref([])
 const favoriteBusy = ref(false)
 
+function focus() {
+  input.value?.focus()
+}
+
+defineExpose({ focus })
+
 async function resolve() {
-  if (!url.value.trim() || loading.value) return
+  if (loading.value) return
+  if (!url.value.trim()) {
+    focus()
+    return
+  }
   loading.value = true
   error.value = ''
   try {
@@ -39,7 +51,8 @@ async function loadFavorites() {
 }
 
 async function useFavorite(item) {
-  if (!item?.url) return
+  if (!item?.url || loading.value) return
+  bookmarks.value?.hide()
   url.value = item.url
   source.value = null
   emit('resolved', null)
@@ -83,82 +96,82 @@ function reset() {
   source.value = null
   error.value = ''
   emit('resolved', null)
+  focus()
 }
 
-onMounted(loadFavorites)
+function resizeEditor() {
+  input.value?.resizeTextarea()
+}
+
+onMounted(() => {
+  loadFavorites()
+  window.addEventListener('resize', resizeEditor)
+})
+onBeforeUnmount(() => window.removeEventListener('resize', resizeEditor))
 </script>
 
 <template>
-  <el-card shadow="never" class="form-card flow-card source-card">
-    <template #header>
-      <div class="card-title">
-        <div class="list-title-group">
-          <span class="step-number">01</span>
-          <span class="title-group">
-            <span class="title">解析公众号</span>
-            <span class="title-sub">粘贴文章链接</span>
-          </span>
+  <section class="surface source-card" aria-labelledby="source-heading">
+    <div class="source-heading">
+      <h2 id="source-heading"><el-icon><Link /></el-icon><label for="source-url">文章链接</label></h2>
+      <span class="source-help">支持批量解析，每行一个链接</span>
+      <el-popover ref="bookmarks" trigger="click" placement="bottom-end" :width="320" popper-class="favorites-popover">
+        <template #reference>
+          <el-button text :icon="Star" class="favorites-toggle">
+            我的收藏<span v-if="favorites.length" class="count">{{ favorites.length }}</span>
+            <el-icon><ArrowDown /></el-icon>
+          </el-button>
+        </template>
+        <p v-if="!favorites.length" class="favorite-empty">解析文章后，点「收藏公众号」即可在这里快速打开。</p>
+        <div v-else class="favorite-rows">
+          <div v-for="item in favorites" :key="item.id" class="favorite-row">
+            <button class="favorite-open" :disabled="loading" @click="useFavorite(item)">
+              <strong>{{ item.name || '未命名公众号' }}</strong>
+              <small>{{ item.biz || '点击解析收藏链接' }}</small>
+            </button>
+            <el-button text :icon="Close" title="移除收藏" :aria-label="'移除收藏 ' + item.name" @click="removeFavorite(item)" />
+          </div>
         </div>
-      </div>
-    </template>
-    <p class="flow-hint">粘贴任意一篇公众号文章链接，系统会识别公众号并读取文章列表。</p>
-    <el-input
-      v-model="url"
-      type="textarea"
-      :rows="4"
-      resize="none"
-      placeholder="https://mp.weixin.qq.com/s/..."
-      @keydown.ctrl.enter.prevent="resolve"
-      @keydown.meta.enter.prevent="resolve"
-    />
-    <div class="field-hint">
-      <span>支持 mp.weixin.qq.com 文章链接</span>
-      <span><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> 解析</span>
+      </el-popover>
     </div>
-    <el-button class="resolve-button" type="primary" :icon="Link" :loading="loading" :disabled="!url.trim()" @click="resolve">
-      {{ loading ? '正在解析…' : '解析文章链接' }}
-    </el-button>
 
-    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="flow-alert">
+    <div class="source-row">
+      <div class="link-editor">
+        <el-input
+          id="source-url"
+          ref="input"
+          v-model="url"
+          type="textarea"
+          :autosize="{ minRows: 1, maxRows: 4 }"
+          resize="none"
+          :readonly="loading"
+          :spellcheck="false"
+          placeholder="粘贴微信公众号文章链接（支持多行）"
+          aria-keyshortcuts="Control+Enter Meta+Enter"
+          @keydown.ctrl.enter.prevent="resolve"
+          @keydown.meta.enter.prevent="resolve"
+        />
+        <el-button v-if="url" text :icon="Close" :disabled="loading" aria-label="清空链接和列表" title="清空链接和列表" @click="reset" />
+        <kbd v-else>Ctrl + Enter</kbd>
+      </div>
+      <el-button class="resolve-button" type="primary" :loading="loading" title="Ctrl + Enter" @click="resolve">
+        {{ loading ? '正在解析' : '解析链接' }}<el-icon v-if="!loading"><Right /></el-icon>
+      </el-button>
+    </div>
+
+    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false">
       <template #default>
-        <div class="source-error-actions">
-          <span v-if="!props.credentialsReady">如果文章链接包含有效凭据，可先刷新凭据再重试。</span>
-          <el-button link type="primary" :icon="RefreshRight" @click="emit('refresh-creds')">刷新凭据</el-button>
-        </div>
+        <span v-if="!props.credentialsReady">请确认原文能在浏览器中正常打开。</span>
+        <el-button link type="primary" :icon="RefreshRight" @click="emit('refresh-creds')">刷新凭据</el-button>
       </template>
     </el-alert>
-
-    <div v-if="source" class="source-result">
-      <div class="source-result-top">
-        <span class="source-label">已识别公众号</span>
-        <div class="source-result-actions">
-          <el-button link :icon="Star" :loading="favoriteBusy" @click="saveFavorite">收藏</el-button>
-          <el-button link @click="reset">重新输入</el-button>
-        </div>
-      </div>
+    <div v-if="source" class="source-result" role="status">
       <strong>{{ source.name }}</strong>
-      <span class="source-title">{{ source.title || source.url }}</span>
-      <span v-if="source.publish_time" class="source-date">{{ source.publish_time }}</span>
-      <el-link :href="source.url" target="_blank" rel="noopener noreferrer" type="primary">打开原文 ↗</el-link>
+      <span class="source-title" :title="source.title || source.url">{{ source.title || source.url }}</span>
+      <span v-if="source.publish_time">{{ source.publish_time }}</span>
+      <el-link v-if="source.url" :href="source.url" target="_blank" rel="noopener noreferrer" type="primary">打开原文 ↗</el-link>
+      <el-button v-if="source.url" link type="primary" :icon="Star" :loading="favoriteBusy" @click="saveFavorite">收藏公众号</el-button>
+      <el-button link :disabled="loading" @click="reset">重新输入</el-button>
     </div>
-
-    <section class="favorite-list" aria-label="收藏公众号">
-      <div class="favorite-heading">
-        <span>收藏公众号</span>
-        <span class="favorite-count">{{ favorites.length }}</span>
-      </div>
-      <div v-if="!favorites.length" class="favorite-empty">解析文章后，可将常用公众号收藏在这里。</div>
-      <div v-else class="favorite-rows">
-        <div v-for="item in favorites" :key="item.id" class="favorite-row">
-          <el-button class="favorite-open" text @click="useFavorite(item)">
-            <span class="favorite-copy">
-              <strong>{{ item.name || '未命名公众号' }}</strong>
-              <small>{{ item.biz ? `公众号 · ${item.biz}` : '点击解析收藏链接' }}</small>
-            </span>
-          </el-button>
-          <el-button class="favorite-remove" text :icon="Close" title="移除收藏" @click="removeFavorite(item)" />
-        </div>
-      </div>
-    </section>
-  </el-card>
+  </section>
 </template>

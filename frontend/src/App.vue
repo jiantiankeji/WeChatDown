@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Key, Moon, Refresh, Setting, Sunny } from '@element-plus/icons-vue'
+import { Box, Document, Grid, Key, Moon, Refresh, Setting, Sunny } from '@element-plus/icons-vue'
 import CredentialDialog from './components/CredentialDialog.vue'
 import DownloadPanel from './components/DownloadPanel.vue'
 import IntegrationSettingsDialog from './components/IntegrationSettingsDialog.vue'
@@ -8,7 +8,7 @@ import LogPanel from './components/LogPanel.vue'
 import PreviewPanel from './components/PreviewPanel.vue'
 import TaskForm from './components/TaskForm.vue'
 import { useTask } from './composables/useTask'
-import { getCredentials, openFolder, startCredentialRefresh, streamTask } from './lib/api'
+import { getCredentials, openFolder, runJob } from './lib/api'
 
 const creds = ref({ loading: true, found: false, manual: false })
 const outDir = ref('downloads')
@@ -18,7 +18,8 @@ const credDialogOpen = ref(false)
 const integrationSettingsOpen = ref(false)
 const source = ref(null)
 const selectedArticles = ref([])
-const activeArticle = ref(null)
+const composer = ref(null)
+const download = ref(null)
 
 const {
   status,
@@ -33,6 +34,7 @@ const {
   result,
   start,
   startSyncDb,
+  run,
   startRagExport,
   stop,
   clearLogs,
@@ -64,8 +66,7 @@ async function refreshCreds(force = false) {
     closeCredentialStream?.()
     appendLog({ level: 'INFO', message: '开始刷新凭据…' })
     try {
-      const task = await startCredentialRefresh(source.value?.biz || '')
-      closeCredentialStream = streamTask(task.task_id, {
+      const task = runJob('credentials/refresh', { biz: source.value?.biz || '' }, {
         onLog: appendLog,
         onEvent: (event) => {
           if (event.type !== 'credential_result') return
@@ -85,6 +86,7 @@ async function refreshCreds(force = false) {
           closeCredentialStream = null
         },
       })
+      closeCredentialStream = task.close
     } catch (exc) {
       creds.value = { ...creds.value, loading: false }
       appendLog({ level: 'ERROR', message: `无法启动凭据刷新：${exc.message}` })
@@ -110,10 +112,17 @@ function onSubmit(payload) {
   start(payload)
 }
 
-function onSyncDb() {
+function onTool(kind, payload) {
+  uiError.value = ''
+  outDir.value = payload.root || 'downloads'
+  run(kind, payload)
+}
+
+function onSyncDb(root = '') {
   uiError.value = ''
   integrationSettingsOpen.value = false
-  startSyncDb({})
+  outDir.value = root || 'downloads'
+  startSyncDb({ root })
 }
 
 function onRagExport(payload) {
@@ -127,7 +136,7 @@ function onRagExport(payload) {
 }
 
 watch(result, (value) => {
-  if (taskKind.value === 'rag_export' && value?.out) {
+  if (taskKind.value === 'rag-export' && value?.out) {
     outDir.value = value.out
   }
 })
@@ -164,82 +173,90 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <a class="skip-link" href="#main">跳到主要内容</a>
     <header class="app-header">
-      <div class="app-brand">
-        <span class="logo" aria-hidden="true"><span></span></span>
-        <div class="brand-copy">
-          <span class="name">微信公众号下载器</span>
-          <span class="sub">公众号文章归档工作台</span>
+      <div class="shell-width header-inner">
+        <h1 class="brand">
+          <svg viewBox="0 0 40 40" aria-hidden="true">
+            <defs>
+              <linearGradient id="logo" x2="0.9" y2="1">
+                <stop stop-color="#1cca88"/><stop offset="1" stop-color="#008967"/>
+              </linearGradient>
+            </defs>
+            <rect width="40" height="40" rx="12" fill="url(#logo)"/>
+            <path d="M7 19c0-6.5 5.3-11.5 13-11.5S33 12.5 33 19s-5.3 11.5-13 11.5c-1.7 0-3.4-.3-5-.8L9.6 33l.9-6.1A10.8 10.8 0 0 1 7 19Z" fill="white"/>
+            <path d="M20 13v11m-5-5 5 5 5-5" stroke="#05a574" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          公众号下载器
+        </h1>
+        <nav class="workspace-nav" aria-label="工作台">
+          <button type="button" class="nav-action current" aria-current="page" @click="composer.focus()">
+            <el-icon><Document /></el-icon>文章下载
+          </button>
+          <button type="button" class="nav-action tools-entry" :disabled="running" @click="download.openTools()">
+            <el-icon><Grid /></el-icon>批量工具
+          </button>
+          <button type="button" class="nav-action" :disabled="running" @click="download.openRagDialog()">
+            <el-icon><Box /></el-icon>知识库打包
+          </button>
+        </nav>
+        <div class="header-actions">
+          <div class="credential-status" role="status" :class="{ 'is-ready': creds.found && creds.verified, 'is-pending': creds.loading }">
+            <span class="status-indicator"></span>
+            <span v-if="creds.loading">正在检测凭据</span>
+            <span v-else-if="creds.found" :title="[creds.source, creds.uin].filter(Boolean).join(' · ')">
+              <span class="credential-origin">{{ creds.manual ? '手动' : '自动' }}</span>凭据{{ creds.verified ? '已验证' : creds.verification_failed ? '验证失败' : '未验证' }}
+            </span>
+            <span v-else>未检测到凭据</span>
+          </div>
+          <el-button text :icon="Refresh" :loading="creds.loading" title="验证凭据" aria-label="验证凭据" @click="refreshCreds(true)" />
+          <el-button text :icon="Key" title="手动凭据" aria-label="手动凭据" @click="credDialogOpen = true" />
+          <span class="divider"></span>
+          <el-button text :icon="Setting" title="连接与存储设置" aria-label="连接与存储设置" @click="integrationSettingsOpen = true" />
+          <el-button
+            text
+            :icon="theme === 'dark' ? Sunny : Moon"
+            :title="theme === 'dark' ? '切换浅色' : '切换深色'"
+            :aria-label="theme === 'dark' ? '切换浅色' : '切换深色'"
+            @click="toggleTheme"
+          />
         </div>
-      </div>
-
-      <div class="header-actions">
-        <div class="credential-status" :class="{ 'is-ready': creds.found && creds.verified, 'is-pending': creds.loading }">
-          <span class="status-indicator"></span>
-          <span v-if="creds.loading">正在检测凭据</span>
-          <span v-else-if="creds.found">
-            {{ creds.manual ? '手动凭据' : '凭据候选' }}{{ creds.verified ? ' · 已验证' : creds.verification_failed ? ' · 验证未通过' : ' · 未验证' }}<span v-if="creds.uin" class="credential-uin">{{ creds.uin }}</span>
-          </span>
-          <span v-else>未检测到凭据</span>
-        </div>
-
-        <el-button class="utility-button" size="default" :icon="Setting" @click="integrationSettingsOpen = true">连接设置</el-button>
-        <el-button class="utility-button" size="default" :icon="Key" @click="credDialogOpen = true">手动凭据</el-button>
-        <el-button class="utility-button" size="default" :icon="Refresh" :loading="creds.loading" @click="refreshCreds(true)">
-          刷新
-        </el-button>
-        <el-button
-          class="theme-button"
-          size="small"
-          circle
-          :icon="theme === 'dark' ? Sunny : Moon"
-          :title="theme === 'dark' ? '切换浅色' : '切换深色'"
-          @click="toggleTheme"
-        />
       </div>
     </header>
 
-    <main id="main" class="app-main" tabindex="-1">
-      <section class="page-intro">
-        <div class="intro-copy">
-          <p class="page-kicker">文章采集与归档</p>
-          <h1>识别公众号，挑选文章，批量归档。</h1>
-          <p class="page-description">粘贴任意一篇公众号文章链接，浏览该号的文章列表，选好内容与下载配置后统一开始。</p>
-        </div>
-        <ol class="intro-steps" aria-label="工作流程">
-          <li><b>01</b>解析来源</li>
-          <li><b>02</b>自选文章</li>
-          <li><b>03</b>阅读正文</li>
-          <li><b>04</b>下载配置</li>
-        </ol>
-      </section>
-
+    <main id="main" class="shell-width app-main" tabindex="-1">
       <TaskForm
-        :credentials-ready="creds.found && creds.verified"
+        ref="composer"
+        :credentials-ready="creds.found"
         @resolved="source = $event"
         @refresh-creds="refreshCreds(true)"
       />
 
-      <PreviewPanel
-        :source="source"
-        :credentials-ready="creds.found && creds.verified"
-        @selection-change="selectedArticles = $event"
-        @active-change="activeArticle = $event"
-        @refresh-creds="refreshCreds(true)"
-      />
+      <div class="workspace">
+        <PreviewPanel
+          :source="source"
+          :credentials-ready="creds.found"
+          :running="running"
+          @selection-change="selectedArticles = $event"
+          @refresh-creds="refreshCreds(true)"
+          @export="download.saveCsv()"
+          @focus-source="composer.focus()"
+        />
 
-      <DownloadPanel
-        :selected="selectedArticles"
-        :active="activeArticle"
-        :running="running"
-        :task-kind="taskKind"
-        :finished="finished"
-        :error="error || uiError"
-        @submit="onSubmit"
-        @sync-db="onSyncDb"
-        @rag-export="onRagExport"
-        @stop="stop"
-        @open="onOpen"
-      />
+        <DownloadPanel
+          ref="download"
+          :selected="selectedArticles"
+          :source="source"
+          :running="running"
+          :task-kind="taskKind"
+          :finished="finished"
+          :error="error || uiError"
+          @tool="onTool"
+          @submit="onSubmit"
+          @sync-db="onSyncDb"
+          @rag-export="onRagExport"
+          @stop="stop"
+          @open="onOpen"
+        />
+      </div>
 
       <LogPanel
         :status="status"
@@ -251,6 +268,7 @@ onBeforeUnmount(() => {
         :elapsed="elapsed"
         :out-dir="outDir"
         @clear="clearLogs"
+        @stop="stop"
         @open="onOpen"
       />
     </main>

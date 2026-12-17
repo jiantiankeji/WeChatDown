@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { Tickets } from '@element-plus/icons-vue'
+import { ArrowDown, CopyDocument, Delete, FolderOpened, Tickets } from '@element-plus/icons-vue'
 
 const props = defineProps({
   status: { type: String, default: 'idle' },
@@ -13,8 +13,10 @@ const props = defineProps({
   outDir: { type: String, default: 'downloads' },
 })
 
-const emit = defineEmits(['clear', 'open'])
+const emit = defineEmits(['clear', 'open', 'stop'])
 
+const expanded = ref(false)
+const panel = ref(null)
 const scrollbarRef = ref(null)
 const filter = ref('all')
 const copied = ref(false)
@@ -42,7 +44,21 @@ function scrollToBottom() {
   })
 }
 
-watch(() => props.logs.length, scrollToBottom)
+watch(() => props.running, (running) => {
+  if (running) {
+    expanded.value = true
+    filter.value = 'all'
+  }
+})
+watch(() => props.logs.at(-1), (last) => {
+  if (last?.level === 'ERROR') expanded.value = true
+  if (expanded.value) scrollToBottom()
+})
+watch(expanded, (open) => {
+  if (!open) return
+  scrollToBottom()
+  nextTick(() => panel.value?.scrollIntoView({ block: 'nearest' }))
+})
 watch(filter, scrollToBottom)
 
 async function copyPath() {
@@ -59,73 +75,47 @@ async function copyPath() {
 </script>
 
 <template>
-  <el-card shadow="never" class="log-card">
-    <template #header>
-      <div class="card-title">
-        <span class="title-group">
-          <span class="title">运行日志</span>
-          <span class="title-sub">实时进度与错误</span>
-        </span>
-        <div class="log-head-right">
-          <el-tag :type="statusType" effect="light" size="small">{{ statusText }}</el-tag>
-          <span v-if="hasResult && elapsed != null" class="log-elapsed">用时 {{ elapsed }} 秒</span>
+  <section ref="panel" class="surface log-card" aria-label="运行日志">
+    <button class="log-toggle" :aria-expanded="expanded" aria-controls="log-details" @click="expanded = !expanded">
+      <span class="log-title"><el-icon><Tickets /></el-icon>运行日志</span>
+      <span class="task-status" :class="statusType" role="status"><i class="status-indicator"></i>{{ statusText }}</span>
+      <span v-if="hasResult && elapsed != null" class="log-elapsed">用时 {{ elapsed }} 秒</span>
+      <span class="stat-row">
+        <span>{{ taskKind === 'rag-export' ? '文章' : '成功' }} <b class="ok">{{ stats.ok }}</b></span>
+        <span>{{ taskKind === 'rag-export' ? '批次' : '匹配' }} <b>{{ stats.planned }}</b></span>
+        <span>跳过 <b>{{ stats.skipped }}</b></span>
+        <span>失败 <b :class="{ failed: stats.failed > 0 }">{{ stats.failed }}</b></span>
+      </span>
+      <el-icon class="log-arrow"><ArrowDown /></el-icon>
+    </button>
+    <el-progress v-if="running" :percentage="100" :show-text="false" :indeterminate="true" :stroke-width="3" :duration="3" />
+    <div v-show="expanded" id="log-details">
+      <div class="log-toolbar">
+        <el-radio-group v-model="filter" size="small" aria-label="日志级别">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="warn">警告</el-radio-button>
+          <el-radio-button value="error">错误</el-radio-button>
+        </el-radio-group>
+        <span>{{ filteredLogs.length }} 条</span>
+        <div class="log-actions">
+          <el-button v-if="running" size="small" type="danger" plain @click="emit('stop')">停止任务</el-button>
+          <el-button text :icon="CopyDocument" :title="outDir" @click="copyPath">{{ copied ? '已复制' : '复制路径' }}</el-button>
+          <el-button text :icon="Delete" :disabled="!logs.length" @click="emit('clear')">清空</el-button>
+          <el-button text :icon="FolderOpened" :disabled="!hasResult" @click="emit('open')">打开目录</el-button>
         </div>
       </div>
-    </template>
-
-    <div class="stat-row">
-      <template v-if="taskKind === 'rag_export'">
-        <span class="ok"><small>文章</small><b>{{ stats.ok }}</b></span>
-        <span><small>批次</small><b>{{ stats.planned }}</b></span>
-        <span><small>跳过</small><b>{{ stats.skipped }}</b></span>
-        <span :class="{ failed: stats.failed > 0 }"><small>失败</small><b>{{ stats.failed }}</b></span>
-      </template>
-      <template v-else>
-        <span class="ok"><small>成功</small><b>{{ stats.ok }}</b></span>
-        <span><small>匹配</small><b>{{ stats.planned }}</b></span>
-        <span><small>跳过</small><b>{{ stats.skipped }}</b></span>
-        <span :class="{ failed: stats.failed > 0 }"><small>失败</small><b>{{ stats.failed }}</b></span>
-      </template>
+      <el-scrollbar ref="scrollbarRef" class="log-box">
+        <p v-if="!filteredLogs.length" class="log-empty">
+          {{ logs.length ? '当前筛选下没有日志' : '任务开始后，进度与错误信息会显示在这里' }}
+        </p>
+        <div
+          v-for="(item, index) in filteredLogs" :key="index"
+          class="log-line" :class="String(item.level).toLowerCase()"
+        >
+          <time>{{ item.time }}</time>
+          <span>{{ item.message }}</span>
+        </div>
+      </el-scrollbar>
     </div>
-
-    <el-progress
-      v-if="running"
-      :percentage="100"
-      :show-text="false"
-      :indeterminate="true"
-      :duration="3"
-      class="log-progress"
-    />
-
-    <div class="log-toolbar">
-      <el-radio-group v-model="filter" size="small">
-        <el-radio-button value="all">全部</el-radio-button>
-        <el-radio-button value="warn">警告</el-radio-button>
-        <el-radio-button value="error">错误</el-radio-button>
-      </el-radio-group>
-      <span class="log-count">{{ filteredLogs.length }} 条</span>
-      <div class="log-actions">
-        <el-button size="small" @click="copyPath">{{ copied ? '已复制' : '复制路径' }}</el-button>
-        <el-button size="small" :disabled="!logs.length" @click="emit('clear')">清空</el-button>
-        <el-button size="small" :disabled="!hasResult" @click="emit('open')">打开目录</el-button>
-      </div>
-    </div>
-
-    <el-scrollbar ref="scrollbarRef" class="log-box">
-      <p v-if="!filteredLogs.length" class="log-empty">
-        <span class="log-empty-icon" aria-hidden="true"><Tickets /></span>
-        <strong>{{ logs.length ? '当前筛选下没有日志' : '暂无任务日志' }}</strong>
-        <small>{{ logs.length ? '切换到「全部」查看其他级别的日志。' : taskKind === 'rag_export' ? '生成知识库包后，这里会实时显示整理进度、批次与错误。' : '解析公众号并开始下载后，这里会实时显示进度、警告与错误。' }}</small>
-      </p>
-      <div
-        v-for="(item, index) in filteredLogs"
-        :key="index"
-        class="log-line"
-        :class="String(item.level).toLowerCase()"
-      >
-        <span class="t">{{ item.time }}</span>
-        <span class="m">{{ item.message }}</span>
-      </div>
-    </el-scrollbar>
-  </el-card>
+  </section>
 </template>

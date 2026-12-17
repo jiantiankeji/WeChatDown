@@ -1,13 +1,16 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RefreshRight } from '@element-plus/icons-vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ArrowDown, DocumentCopy, Filter, List, RefreshRight, View } from '@element-plus/icons-vue'
+import ArticleReader from './ArticleReader.vue'
+import EmptyArchive from './EmptyArchive.vue'
 import { previewArticles } from '../lib/api'
 
 const props = defineProps({
   source: { type: Object, default: null },
+  running: Boolean,
   credentialsReady: { type: Boolean, default: false },
 })
-const emit = defineEmits(['selection-change', 'active-change', 'refresh-creds'])
+const emit = defineEmits(['selection-change', 'export', 'focus-source', 'refresh-creds'])
 const tableRef = ref(null)
 const articles = ref([])
 const selected = ref([])
@@ -16,23 +19,45 @@ const loading = ref(false)
 const error = ref('')
 const nextOffset = ref(0)
 const canContinue = ref(false)
-const tableHeight = ref(400)
+const filtersOpen = ref(false)
+const reading = ref(false)
+const keyword = ref('')
+const range = ref(null)
+const original = ref(false)
 let requestSerial = 0
 
-function syncTableHeight() {
-  const available = window.innerHeight - 470
-  const base = Math.min(600, Math.max(340, available))
-  tableHeight.value = window.innerWidth <= 900 ? Math.min(base, 460) : base
+const narrowScreen = window.matchMedia('(max-width: 560px)')
+const stackedDate = ref(narrowScreen.matches)
+function updateColumns(event) {
+  stackedDate.value = event.matches
+}
+narrowScreen.addEventListener('change', updateColumns)
+onBeforeUnmount(() => narrowScreen.removeEventListener('change', updateColumns))
+
+function selectMatching() {
+  const query = keyword.value.trim().toLowerCase()
+  const matches = articles.value.filter((row) => {
+    const day = (row.publish_time || '').slice(0, 10)
+    return (!query || (row.title || '').toLowerCase().includes(query))
+      && (!range.value || (day >= range.value[0] && day <= range.value[1]))
+      && (!original.value || row.is_original)
+  })
+  tableRef.value?.clearSelection()
+  matches.forEach((row) => tableRef.value?.toggleRowSelection(row, true))
+  setActive(matches[0] || null)
 }
 
-onMounted(() => {
-  syncTableHeight()
-  window.addEventListener('resize', syncTableHeight)
-})
+function preview(row, column) {
+  if (column?.type === 'selection') return
+  setActive(row)
+  reading.value = true
+}
 
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', syncTableHeight)
-})
+function clearFilters() {
+  keyword.value = ''
+  range.value = null
+  original.value = false
+}
 
 function selectSeed() {
   const seed = props.source
@@ -46,7 +71,6 @@ function selectSeed() {
   if (!row) return
   nextTick(() => tableRef.value?.toggleRowSelection(row, true))
   active.value = row
-  emit('active-change', row)
 }
 
 async function loadMore() {
@@ -61,7 +85,7 @@ async function loadMore() {
     for (const article of data.articles || []) {
       const row = { ...article, nickname: props.source.name }
       const found = articles.value.findIndex((item) => item.url === row.url)
-      if (found >= 0) articles.value[found] = { ...articles.value[found], ...row }
+      if (found >= 0) Object.assign(articles.value[found], row)
       else if (!known.has(row.url)) {
         const normalizedTitle = (value) => String(value || '').replace(/\s+/g, '').trim()
         const seedIndex = articles.value.findIndex((item) =>
@@ -70,10 +94,8 @@ async function loadMore() {
         )
         if (seedIndex >= 0) {
           const seed = articles.value[seedIndex]
-          const replacement = { ...row, is_seed: true }
-          articles.value.splice(seedIndex, 1, replacement)
-          selected.value = selected.value.map((item) => item.url === seed.url ? replacement : item)
-          if (active.value?.url === seed.url) active.value = replacement
+          // Keep the row identity and checkbox state when the history URL differs from the pasted link.
+          Object.assign(seed, row, { url: seed.url, full_link: row.url })
         } else {
           articles.value.push(row)
         }
@@ -82,9 +104,10 @@ async function loadMore() {
     }
     nextOffset.value = data.next_offset ?? 0
     canContinue.value = Boolean(data.can_continue)
-    selectSeed()
+    if (!active.value && !selected.value.length && !props.source.url && articles.value.length) {
+      setActive(articles.value[0])
+    }
     emit('selection-change', selected.value)
-    emit('active-change', active.value)
   } catch (exc) {
     if (serial === requestSerial) error.value = exc.message || '读取文章列表失败'
   } finally {
@@ -94,6 +117,12 @@ async function loadMore() {
 
 function resetForSource(source) {
   requestSerial += 1
+  tableRef.value?.clearSelection()
+  clearFilters()
+  filtersOpen.value = false
+  reading.value = false
+  tableRef.value?.setScrollTop(0)
+  loading.value = false
   articles.value = []
   selected.value = []
   active.value = null
@@ -101,14 +130,19 @@ function resetForSource(source) {
   canContinue.value = Boolean(source?.biz)
   error.value = ''
   emit('selection-change', [])
-  emit('active-change', null)
-  if (!source?.biz) return
+
+  if (!source) return
+  if (source.articles?.length) {
+    articles.value = source.articles
+    nextTick(selectMatching)
+    return
+  }
   if (source.url) {
     const seed = {
       ...source,
       publish_time: source.publish_time || '',
-      digest: '',
-      is_original: false,
+      digest: source.digest || '',
+      is_original: Boolean(source.is_original),
       is_seed: true,
     }
     articles.value.push(seed)
@@ -116,7 +150,7 @@ function resetForSource(source) {
     emit('selection-change', selected.value)
     selectSeed()
   }
-  loadMore()
+  if (source.biz && props.credentialsReady) loadMore()
 }
 
 function onSelectionChange(rows) {
@@ -124,84 +158,95 @@ function onSelectionChange(rows) {
   emit('selection-change', rows)
   if (active.value && !rows.some((item) => item.url === active.value.url)) {
     active.value = rows[0] || null
-    emit('active-change', active.value)
   }
 }
 
 function setActive(row) {
   active.value = row
-  emit('active-change', row)
 }
 
-watch(() => props.source?.url, () => resetForSource(props.source), { immediate: true })
+watch(() => props.source, resetForSource, { immediate: true })
+watch(() => props.credentialsReady, (ready) => {
+  if (ready && canContinue.value && nextOffset.value === 0) loadMore()
+})
 </script>
 
 <template>
-  <el-card shadow="never" class="preview-panel flow-card article-list-card" :class="{ 'is-empty': !source }">
-    <template #header>
-      <div class="card-title">
-        <div class="list-title-group">
-          <span class="step-number">02</span>
-          <span class="title-group">
-            <span class="title">选择文章</span>
-            <span class="title-sub">{{ source ? source.name : '公众号文章列表' }}</span>
-          </span>
-        </div>
-        <span class="preview-total">{{ articles.length }} 篇已载入</span>
+  <section class="surface article-list" aria-labelledby="list-title">
+    <div class="panel-header">
+      <h2 id="list-title"><el-icon><List /></el-icon>文章列表<span class="count">{{ articles.length }}</span></h2>
+      <div class="panel-buttons">
+        <el-button v-if="source" text :icon="RefreshRight" aria-label="重新加载" title="重新加载" :disabled="loading" @click="resetForSource(source)" />
+        <el-button
+          text :icon="Filter" aria-label="筛选勾选" title="筛选勾选" :disabled="!articles.length" :class="{ 'is-active': filtersOpen }"
+          :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen"
+        >筛选勾选</el-button>
+        <el-button text :icon="DocumentCopy" aria-label="导出清单" :disabled="!selected.length || running" title="将所选文章导出为 CSV" @click="emit('export')">导出清单</el-button>
       </div>
-    </template>
-
-    <div v-if="source" class="article-list-context">
-      <span class="context-biz">选择要保存的文章</span>
-      <el-button link :icon="RefreshRight" :disabled="loading" @click="resetForSource(source)">重新加载</el-button>
     </div>
-    <el-alert v-if="error" type="error" :closable="false" show-icon class="preview-alert">
+    <p v-if="source?.biz && !credentialsReady && !error" class="list-notice">
+      {{ source.url ? '当前文章可直接下载。' : '' }}读取历史文章需要有效凭据。
+    </p>
+    <div v-if="filtersOpen" class="article-filters">
+      <el-input v-model="keyword" clearable placeholder="标题关键词" aria-label="标题关键词" @keyup.enter="selectMatching" />
+      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" />
+      <el-checkbox v-model="original">仅原创</el-checkbox>
+      <el-button text @click="clearFilters">重置条件</el-button>
+      <el-button type="primary" plain @click="selectMatching">勾选匹配文章</el-button>
+    </div>
+    <el-alert v-if="error" type="error" :closable="false" show-icon>
       <template #title>{{ error }}</template>
       <template #default>
-        <div class="source-error-actions">
-          <span v-if="!credentialsReady">公众号文章列表需要有效的微信凭据。</span>
-          <el-button link type="primary" @click="emit('refresh-creds')">刷新凭据</el-button>
-        </div>
+        <span v-if="!credentialsReady">公众号文章列表需要有效的微信凭据。</span>
+        <el-button link type="primary" @click="emit('refresh-creds')">刷新凭据</el-button>
       </template>
     </el-alert>
-
-    <div v-if="!source" class="article-empty">
-      <span class="empty-index">02</span>
-      <strong>等待公众号</strong>
-      <span>先在左侧粘贴文章链接并解析</span>
-    </div>
-    <template v-else>
+    <div class="table-area">
       <el-table
-        ref="tableRef"
-        :data="articles"
-        row-key="url"
-        :height="tableHeight"
-        size="small"
-        highlight-current-row
-        empty-text="正在读取文章…"
-        @selection-change="onSelectionChange"
-        @row-click="setActive"
+        ref="tableRef" :data="articles" row-key="url" height="100%"
+        :row-class-name="({ row }) => row.url === active?.url ? 'current-row' : ''"
+        @selection-change="onSelectionChange" @row-click="preview"
       >
-        <el-table-column type="selection" width="34" reserve-selection />
-        <el-table-column label="文章标题" min-width="150" show-overflow-tooltip>
+        <el-table-column type="selection" width="48" align="center" reserve-selection />
+        <el-table-column label="文章标题" min-width="118">
           <template #default="{ row }">
-            <span class="article-title-cell">{{ row.title || '未命名文章' }}</span>
-            <el-tag v-if="row.is_seed" size="small" effect="plain" class="seed-tag">输入链接</el-tag>
-            <el-tag v-else-if="row.is_original" size="small" type="warning" effect="plain" class="seed-tag">原创</el-tag>
+            <div class="article-cell" :title="row.title">
+              <span class="row-title">{{ row.title || '未命名文章' }}</span>
+              <el-tag v-if="row.is_seed" size="small" effect="light">输入链接</el-tag>
+              <el-tag v-else-if="row.is_original" size="small" type="success" effect="light">原创</el-tag>
+              <span v-if="stackedDate && row.publish_time" class="date-cell">{{ row.publish_time.slice(0, 10) }}</span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="日期" width="76" align="right">
+        <el-table-column v-if="!stackedDate" label="发布日期" align="center" width="114">
           <template #default="{ row }">
             <span class="date-cell">{{ (row.publish_time || '').slice(0, 10) || '—' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="预览" align="center" width="64">
+          <template #default="{ row }">
+            <el-button text :icon="View" title="预览正文" :aria-label="'预览 ' + row.title" @click.stop="preview(row)" />
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-skeleton v-if="loading" :rows="4" animated />
+          <div v-else class="archive-empty">
+            <EmptyArchive />
+            <strong>{{ source ? '暂时没有可显示的文章' : '还没有文章' }}</strong>
+            <span v-if="source">{{ error ? '请检查上方提示后重新加载' : '可尝试重新加载或解析其他链接' }}</span>
+            <span v-else>在上方<button @click="emit('focus-source')">粘贴文章链接</button>并解析，文章将显示在这里</span>
+          </div>
+        </template>
       </el-table>
-      <div class="article-list-footer">
-        <span>已选 <b>{{ selected.length }}</b> 篇 · 共 {{ articles.length }} 篇</span>
-        <el-button size="small" :loading="loading" :disabled="!canContinue" @click="loadMore">
-          {{ loading ? '读取中…' : canContinue ? '继续加载' : '已加载全部' }}
-        </el-button>
-      </div>
-    </template>
-  </el-card>
+    </div>
+    <footer class="list-footer">
+      <span>已选 <b>{{ selected.length }}</b> 篇<span class="total">共 {{ articles.length }} 篇</span></span>
+      <el-button v-if="selected.length" text @click="tableRef.clearSelection()">取消选择</el-button>
+      <el-button v-if="canContinue || loading" text type="primary" :icon="ArrowDown" :loading="loading" @click="loadMore">
+        {{ loading ? '读取中' : '继续加载' }}
+      </el-button>
+      <span v-else-if="articles.length">已加载全部</span>
+    </footer>
+    <ArticleReader v-model="reading" :active="active" :articles="articles" @navigate="setActive" />
+  </section>
 </template>
