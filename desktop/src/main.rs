@@ -39,11 +39,11 @@ fn store() -> Result<Store> {
             if parent.join("desktop/Cargo.toml").is_file()
                 && parent.join("scripts/build-desktop.ps1").is_file()
             {
-                return Ok(Store(parent.to_path_buf()));
+                return Ok(Store::new(parent.to_path_buf()));
             }
         }
     }
-    Ok(Store(dir))
+    Ok(Store::new(dir))
 }
 fn shell_open(path: &str) -> Result<()> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;

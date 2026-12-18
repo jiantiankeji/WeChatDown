@@ -15,6 +15,8 @@ use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 static WRITER: Mutex<()> = Mutex::new(());
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+include!(concat!(env!("OUT_DIR"), "/embedded_data.rs"));
+
 pub fn atomic(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
     let dir = path.parent().context("无效的保存目录")?;
     fs::create_dir_all(dir)?;
@@ -77,17 +79,58 @@ fn protect(data: &mut [u8], encrypt: bool) -> Result<Vec<u8>> {
 }
 
 #[derive(Clone)]
-pub struct Store(pub PathBuf);
+pub struct Store {
+    /// Application root used for the default archive folder.
+    pub root: PathBuf,
+    /// Folder holding persisted configuration files under %APPDATA%.
+    config: PathBuf,
+    embedded: bool,
+}
+
+fn default_config_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("cn.local.wechatarchive").join("data")
+}
 
 impl Store {
-    fn read(&self, name: &str, default: Value) -> Result<Value> {
-        let path = self.0.join("data").join(name);
-        if !path.try_exists()? {
-            return Ok(default);
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            config: default_config_dir(),
+            embedded: true,
         }
-        let mut bytes = fs::read(&path)?;
+    }
+    #[cfg(test)]
+    pub fn isolated(root: PathBuf, config: PathBuf) -> Self {
+        Self {
+            root,
+            config,
+            embedded: false,
+        }
+    }
+    fn read(&self, name: &str, default: Value) -> Result<Value> {
+        let path = self.config.join(name);
+        let external = path.try_exists()?;
+        let mut bytes = if external {
+            fs::read(&path)?
+        } else if self.embedded {
+            let Some(bytes) = embedded(name) else {
+                return Ok(default);
+            };
+            bytes.to_vec()
+        } else {
+            return Ok(default);
+        };
         if name.ends_with(".bin") {
-            bytes = protect(&mut bytes, false)?;
+            match protect(&mut bytes, false) {
+                Ok(v) => bytes = v,
+                // Embedded secrets are bound to the Windows account that built the EXE.
+                Err(_) if !external => return Ok(default),
+                Err(e) => return Err(e),
+            }
         }
         serde_json::from_slice(&bytes).with_context(|| format!("配置损坏 {name}"))
     }
@@ -96,14 +139,14 @@ impl Store {
         if name.ends_with(".bin") {
             bytes = protect(&mut bytes, true)?;
         }
-        atomic(&self.0.join("data").join(name), bytes)
+        atomic(&self.config.join(name), bytes)
     }
     pub fn folder(&self, raw: &str) -> Result<PathBuf> {
         let path = if raw.trim().is_empty() || raw == "downloads" {
             let settings = self.read("settings.json", json!({}))?;
             let saved = field(&settings, "download_dir");
             if saved.is_empty() {
-                self.0.join("downloads")
+                self.root.join("downloads")
             } else {
                 PathBuf::from(saved)
             }
@@ -118,7 +161,7 @@ impl Store {
     }
     pub fn settings(&self, save: bool, p: &Value) -> Result<Value> {
         let _guard = WRITER.lock().unwrap();
-        let default = self.0.join("downloads");
+        let default = self.root.join("downloads");
         if save {
             let raw = field(p, "download_dir");
             let path = if raw.is_empty() {
@@ -370,7 +413,7 @@ impl Store {
             }
         }
         ensure!(count > 0, "未找到可导入的连接设置");
-        if self.0.join("data/services.bin").try_exists()? {
+        if self.config.join("services.bin").try_exists()? {
             ensure!(
                 self.read("services.bin", Value::Null)? == result,
                 "当前已有其他连接配置，不会覆盖"

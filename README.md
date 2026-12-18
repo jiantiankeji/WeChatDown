@@ -31,8 +31,8 @@ Windows 10/11 x64 桌面应用。Rust 负责请求、解析、导出、归档和
 
 ## 数据和配置
 
-- 从源码仓库的 `dist-release` 运行时，默认使用仓库根目录的 `data/`、`downloads/`。将 EXE 单独复制到可写目录运行时，使用 EXE 同级数据目录。已有便携版数据目录优先。自定义下载位置可在界面保存。
-- 收藏和目录设置分别存放在 `data/shortcuts.json`、`data/settings.json`。微信手动凭据与服务连接信息分别存放在 `data/session.bin`、`data/services.bin`，以 Windows 当前用户 DPAPI 加密。换电脑或账户后需重新配置。分发时只复制 EXE，切勿附带个人数据。自动扫描的微信凭据只在内存中使用，不会写入这些文件。
+- 构建时会把仓库根目录 `data/` 中的配置文件内嵌进 EXE，启动时不会向 EXE 目录释放文件。归档默认目录：从源码仓库的 `dist-release` 运行时使用仓库根目录的 `downloads/`；将 EXE 单独复制到可写目录运行时使用 EXE 同级的 `downloads/`。已有便携版数据目录优先。自定义下载位置可在界面保存。
+- 收藏和目录设置分别存放在 `shortcuts.json`、`settings.json`，微信手动凭据与服务连接信息分别存放在 `session.bin`、`services.bin`，以 Windows 当前用户 DPAPI 加密。运行时优先读取并在界面保存到 `%APPDATA%\cn.local.wechatarchive\data\`；该目录尚无对应文件时回退到 EXE 内嵌配置。内嵌的加密配置只在生成它的 Windows 账户下有效，换电脑或账户后解密失败会回退为空配置，需重新配置。内嵌数据来自构建机，分发 EXE 前请确认其中不含个人数据或密钥。自动扫描的微信凭据只在内存中使用，不会写入这些文件。
 - 旧版归档可以直接使用。应用识别已有的 `_index/articles.jsonl`、`.source_url` 和 `state.json`。新归档额外保存 `.archive.json`，未选择 HTML 时保存 `.body.html` 以支持同步和知识库导出。时间无法识别时按当前本机时间归档。只有 PDF 的旧文章缺少可读取正文，会跳过正文导出。
 - “生成知识库包”按分类规则生成 Markdown、分类清单和 README。默认每批 50 篇，输出目录为 `rag_upload`。若输出目录非空则创建带时间的子目录。
 - “仅同步到数据库”会直接写入已配置的 MySQL 表 `toolbox_news`。需要字段 `id, title, date, summary, cover, views, category, source, content, is_top, is_featured`。远程连接启用 TLS 验证。数据库连接测试只执行 `SELECT 1`。

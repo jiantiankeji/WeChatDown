@@ -51,7 +51,7 @@ fn sanitized_article() {
 #[test]
 fn encrypted_settings() {
     let path = fixture("store");
-    let store = Store(path.clone());
+    let store = Store::isolated(path.clone(), path.join("data"));
     let c = store
         .session(
             "POST",
@@ -241,7 +241,14 @@ fn preview_and_cancel_never_write() {
     archive::download(&root, &p, &mut job).unwrap();
     assert_eq!(job.planned, 1);
     job.stop.store(true, Ordering::Relaxed);
-    collection::run(&root, &p, &Store(root.clone()), &mut job, false).unwrap();
+    collection::run(
+        &root,
+        &p,
+        &Store::isolated(root.clone(), root.join("data")),
+        &mut job,
+        false,
+    )
+    .unwrap();
     assert_eq!(job.planned, 1);
     assert!(root.read_dir().unwrap().next().is_none());
     fs::remove_dir_all(root).unwrap();
@@ -322,7 +329,7 @@ fn repair_hidden_and_backup() {
 #[test]
 fn migration_preserves_and_masks_configuration() {
     let root = fixture("import");
-    let store = Store(root.clone());
+    let store = Store::isolated(root.clone(), root.join("data"));
     storage::atomic(
         &root.join("db.env"),
         "MYSQL_PORT=3333\nMYSQL_PASSWORD=synthetic=with=equals\n",
